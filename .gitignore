@@ -1,0 +1,44 @@
+# Environments & Secrets
+.env
+.env.local
+*.env
+.streamlit/secrets.toml
+
+# Python & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+.venv/
+env/
+venv/
+ENV/
+
+# Vector Store Index & Cache
+faiss_index/
+data/faiss_index/
+*.faiss
+*.pkl
+
+# Databases
+*.db
+*.sqlite3
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE & OS Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

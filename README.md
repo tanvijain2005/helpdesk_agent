@@ -1,0 +1,34 @@
+# DeskPilot
+
+A self-correcting internal helpdesk agent built with LangChain, LangGraph, FAISS, and Groq.
+
+## Setup Instructions
+
+### 1. Install Dependencies
+Make sure you have [uv](https://github.com/astral-sh/uv) installed, then run:
+
+```bash
+uv sync
+```
+
+### 2. Configure Environment Variables
+Copy `.env.example` to `.env` and fill in your Groq API key:
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env`:
+```ini
+GROQ_API_KEY=gsk_your_actual_key_here
+LLM_MODEL=llama-3.1-8b-instant
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+INDEX_DIR=faiss_index
+```
+
+### 3. Verify Setup (Stage 0)
+Run the hello verification script:
+
+```bash
+uv run python -m scripts.hello
+```
