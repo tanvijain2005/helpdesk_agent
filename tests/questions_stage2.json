@@ -1,0 +1,43 @@
+[
+  {
+    "question": "How many days of Casual Leave do full-time employees receive per calendar year?",
+    "type": "answerable"
+  },
+  {
+    "question": "What is the monthly connectivity allowance for remote employees, and what is the submission deadline?",
+    "type": "answerable"
+  },
+  {
+    "question": "Which VPN client software is required and what is the portal address for US East and Central?",
+    "type": "answerable"
+  },
+  {
+    "question": "What are the password complexity requirements for Northwind corporate accounts?",
+    "type": "answerable"
+  },
+  {
+    "question": "What primary laptops are issued to employees in the Engineering and Product tier?",
+    "type": "answerable"
+  },
+  {
+    "question": "How many weeks of fully paid parental leave are primary caregivers entitled to?",
+    "type": "answerable"
+  },
+  {
+    "question": "How many consecutive failed login attempts cause an account to be locked out, and within what time window?",
+    "type": "answerable"
+  },
+  {
+    "question": "Can unused Casual Leave be carried over to the next calendar year or encashed?",
+    "type": "partial"
+  },
+  {
+    "question": "What is the reimbursement limit or allowance for purchasing an ergonomic standing desk?",
+    "type": "missing"
+  },
+  {
+    "question": "What are the overtime pay rates and eligibility rules for non-exempt staff working extra hours?",
+    "type": "missing"
+  }
+]
+

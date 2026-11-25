@@ -1,60 +1,57 @@
-"""Prompt definitions and templates for DeskPilot.
+"""Prompt definitions and templates for DeskPilot (Stage 2: Plain RAG).
 
-This module contains system instructions and prompt templates used for
-grounding the helpdesk agent in retrieved company documents.
+Defines RAG_PROMPT enforcing strict grounding:
+- Answer ONLY from the provided context.
+- Cite the source filename(s) at the end.
+- Say "I couldn't find this in the documents" only if the context truly has nothing relevant.
 """
 
+from typing import Any, Dict, List
 from langchain_core.prompts import ChatPromptTemplate
 
-# ---------------------------------------------------------------------------
-# System Prompt: Defines agent persona, boundaries, and grounding rules
-# ---------------------------------------------------------------------------
-HELPDESK_SYSTEM_PROMPT = """You are DeskPilot, an internal company helpdesk assistant for TechFlow Inc.
-Your goal is to provide accurate, helpful, and concise answers to employee questions about IT, HR, and company policies.
+RAG_SYSTEM_PROMPT = """You are an internal helpdesk assistant for Northwind Labs.
+Answer the user's question based strictly on the provided context documents.
 
-Strict Operating Rules:
-1. Grounding: Answer the user's question using ONLY the provided context documents below.
-2. Honesty: If the answer cannot be found in the context, do NOT make up or hallucinate information.
-   Instead, state clearly: "I'm sorry, but I couldn't find that in company documentation. Please contact IT Support at helpdesk@techflow.internal or HR at hr@techflow.internal."
-3. Clarity: Keep answers structured and easy to read (use bullet points or numbered steps where appropriate).
-4. Citations: If relevant, mention the source policy document name from the context metadata.
-"""
+Rules:
+1. Answer ONLY from the provided context. Do not make up facts, extrapolate, or use outside knowledge.
+2. If the context truly has nothing relevant to answer the question, say: "I couldn't find this in the documents" (do not guess or speculate).
+3. If the context partially answers the question, answer only what is supported by the context and state what part is missing.
+4. Cite the source filename(s) at the end of your response (for example: Sources: leave_policy.md)."""
 
-# ---------------------------------------------------------------------------
-# RAG Chat Prompt Template
-# ---------------------------------------------------------------------------
-# Combines the system instructions, retrieved document context, and user question.
-RAG_PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
-    [
-        ("system", HELPDESK_SYSTEM_PROMPT),
-        (
-            "human",
-            """Context Information:
----------------------
+RAG_HUMAN_TEMPLATE = """Context:
 {context}
----------------------
 
-User Question: {question}
+Question: {question}
 
-Please provide a clear and grounded response based solely on the context above:""",
-        ),
+Answer:"""
+
+RAG_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        ("system", RAG_SYSTEM_PROMPT),
+        ("human", RAG_HUMAN_TEMPLATE),
     ]
 )
 
 
-def format_docs_for_prompt(docs) -> str:
-    """Format a list of retrieved Document objects into a single context string.
+def format_context(docs: List[Dict[str, Any]]) -> str:
+    """Format a list of retrieved chunk dicts into a readable context string.
 
     Args:
-        docs: List of LangChain Document objects.
+        docs: List of dicts with 'text', 'source', and 'category' keys.
 
     Returns:
-        Formatted multi-document string with sources noted.
+        Formatted multi-chunk string with sources marked.
     """
-    formatted_chunks = []
-    for i, doc in enumerate(docs, start=1):
-        source = doc.metadata.get("filename", "Unknown document")
-        content = doc.page_content.strip()
-        formatted_chunks.append(f"[Document {i} - Source: {source}]\n{content}")
-    return "\n\n".join(formatted_chunks)
+    if not docs:
+        return "No context available."
 
+    formatted = []
+    for i, doc in enumerate(docs, start=1):
+        source = doc.get("source", "unknown")
+        text = doc.get("text", "").strip()
+        formatted.append(f"--- Document Chunk {i} [Source: {source}] ---\n{text}")
+    return "\n\n".join(formatted)
+
+
+# Backward compatibility alias
+format_docs_for_prompt = format_context

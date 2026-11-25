@@ -1,105 +1,94 @@
-"""Retriever module for DeskPilot.
+"""Retriever module for DeskPilot (Stage 2: Plain RAG).
 
-This module loads the persisted FAISS vector index and provides functions
-to query the index and retrieve relevant context documents for user questions.
+Loads the persisted FAISS vector index and provides a clean retrieval function
+returning formatted chunk dictionaries with text, source, and category.
 """
 
-from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
-from langchain_core.vectorstores import VectorStoreRetriever
 
 try:
     from src.config import INDEX_DIR
+    from src.embeddings import get_embeddings
 except ImportError:
     from config import INDEX_DIR
-from src.embeddings import get_embeddings
+    from embeddings import get_embeddings
 
 
-def load_vector_store(index_dir: Optional[Path] = None) -> FAISS:
-    """Load the persisted FAISS vector store from disk.
+def get_vectorstore(index_dir: Optional[str] = None) -> FAISS:
+    """Load the saved FAISS index from disk.
 
     Args:
-        index_dir: Optional path to the vector store directory.
-                   Defaults to settings.faiss_index_dir.
+        index_dir: Path to directory containing index.faiss. Defaults to INDEX_DIR from config.
 
     Returns:
-        FAISS vector store ready for querying.
-
-    Raises:
-        FileNotFoundError: If the index files do not exist (run ingest.py first).
+        FAISS vectorstore instance.
     """
-    target_dir = Path(index_dir) if index_dir else Path(INDEX_DIR)
-    faiss_file = target_dir / "index.faiss"
-
-    if not faiss_file.exists():
-        raise FileNotFoundError(
-            f"FAISS index not found at '{target_dir.resolve()}'.\n"
-            f"Please run the ingestion script first: python -m src.ingest"
-        )
-
-    # Note on 'allow_dangerous_deserialization=True':
-    # FAISS saves metadata using Python's pickle format. LangChain requires
-    # this explicit flag to prevent loading untrusted files from the internet.
-    # Since this index is created locally on your machine, it is safe to load.
-    embeddings = get_embeddings()
+    target_dir = str(index_dir or INDEX_DIR)
+    # allow_dangerous_deserialization=True is fine because we load only our own index file.
     return FAISS.load_local(
-        str(target_dir),
-        embeddings,
+        target_dir,
+        get_embeddings(),
         allow_dangerous_deserialization=True,
     )
 
 
-def get_retriever(k: int = 3) -> VectorStoreRetriever:
-    """Get a LangChain retriever object configured for similarity search.
-
-    Args:
-        k: Number of documents to retrieve. Defaults to 3.
-
-    Returns:
-        VectorStoreRetriever instance.
-    """
-    top_k = k or 3
-    vector_store = load_vector_store()
-    return vector_store.as_retriever(search_kwargs={"k": top_k})
+# Alias for backward compatibility with earlier tests and scripts
+load_vector_store = get_vectorstore
 
 
-def retrieve_relevant_documents(
+def retrieve(
     query: str,
-    k: int = 3,
-) -> List[Document]:
-    """Retrieve the top-k most relevant documents for a given query string.
+    category: Optional[str] = None,
+    k: int = 4,
+) -> List[Dict[str, Any]]:
+    """Retrieve top-k relevant document chunks for a query.
 
     Args:
-        query: User question or search query.
-        k: Number of documents to return (defaults to 3).
+        query: User search query or question.
+        category: Optional category filter (e.g. "HR" or "IT").
+        k: Number of results to return (defaults to 4).
 
     Returns:
-        List of matching Document objects.
+        List of dicts with keys "text", "source", "category".
     """
-    vector_store = load_vector_store()
-    top_k = k or 3
-    return vector_store.similarity_search(query=query, k=top_k)
+    vectorstore = get_vectorstore()
+
+    if category:
+        # If category is given, pass filter={"category": category} and fetch_k=20
+        # to similarity_search so the filter still returns k results.
+        docs = vectorstore.similarity_search(
+            query=query,
+            k=k,
+            filter={"category": category},
+            fetch_k=20,
+        )
+    else:
+        docs = vectorstore.similarity_search(
+            query=query,
+            k=k,
+        )
+
+    results: List[Dict[str, Any]] = []
+    for doc in docs:
+        source = doc.metadata.get("source") or doc.metadata.get("filename", "")
+        category_val = doc.metadata.get("category", "")
+        results.append(
+            {
+                "text": doc.page_content,
+                "source": source,
+                "category": category_val,
+            }
+        )
+    return results
 
 
 def retrieve_with_scores(
     query: str,
     k: int = 3,
 ) -> List[Tuple[Document, float]]:
-    """Retrieve relevant documents along with their similarity distance scores.
-
-    Lower distance score in L2 distance indicates higher similarity (closer match).
-
-    Args:
-        query: User question or search query.
-        k: Number of documents to return (defaults to 3).
-
-    Returns:
-        List of (Document, score) tuples.
-    """
-    vector_store = load_vector_store()
-    top_k = k or 3
-    return vector_store.similarity_search_with_score(query=query, k=top_k)
-
+    """Retrieve relevant documents along with similarity distance scores."""
+    vectorstore = get_vectorstore()
+    return vectorstore.similarity_search_with_score(query=query, k=k)
