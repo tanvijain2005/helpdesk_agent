@@ -1,28 +1,16 @@
 """Tests for configuration settings."""
 
-from pathlib import Path
-from src.config import Settings
+from src.config import EMBEDDING_MODEL, GROQ_API_KEY, INDEX_DIR, LLM_MODEL
 
 
-def test_default_settings():
-    """Verify that default settings initialize with sensible values."""
-    config = Settings()
-    assert config.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
-    assert config.retriever_k == 3
-    assert isinstance(config.docs_dir, Path)
-    assert isinstance(config.faiss_index_dir, Path)
+def test_config_variables():
+    """Verify that configuration settings load expected non-empty values."""
+    assert isinstance(GROQ_API_KEY, str) and len(GROQ_API_KEY) > 0, "GROQ_API_KEY should be configured"
+    assert isinstance(LLM_MODEL, str) and len(LLM_MODEL) > 0, "LLM_MODEL should be non-empty"
+    assert isinstance(EMBEDDING_MODEL, str) and len(EMBEDDING_MODEL) > 0, "EMBEDDING_MODEL should be non-empty"
+    assert isinstance(INDEX_DIR, str) and len(INDEX_DIR) > 0, "INDEX_DIR should be non-empty"
 
 
-def test_groq_configured_check():
-    """Verify the Groq configuration checker method."""
-    # When no key or placeholder is set
-    cfg_empty = Settings(groq_api_key="")
-    assert not cfg_empty.is_groq_configured()
-
-    cfg_placeholder = Settings(groq_api_key="your_groq_api_key_here")
-    assert not cfg_placeholder.is_groq_configured()
-
-    # When an actual key is present
-    cfg_real = Settings(groq_api_key="gsk_1234567890abcdef")
-    assert cfg_real.is_groq_configured()
-
+def test_embedding_model_setting():
+    """Verify default embedding model is sentence-transformers/all-MiniLM-L6-v2."""
+    assert EMBEDDING_MODEL == "sentence-transformers/all-MiniLM-L6-v2"
