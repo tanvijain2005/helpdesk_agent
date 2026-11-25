@@ -40,7 +40,7 @@ def run_test_queries():
             continue
 
         for rank, (doc, score) in enumerate(results, start=1):
-            source = doc.metadata.get("filename", "Unknown")
+            source = doc.metadata.get("source") or doc.metadata.get("filename", "Unknown")
             preview = doc.page_content.strip().replace("\n", " ")
             if len(preview) > 140:
                 preview = preview[:137] + "..."

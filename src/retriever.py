@@ -11,7 +11,10 @@ from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 from langchain_core.vectorstores import VectorStoreRetriever
 
-from src.config import settings
+try:
+    from src.config import INDEX_DIR
+except ImportError:
+    from config import INDEX_DIR
 from src.embeddings import get_embeddings
 
 
@@ -28,7 +31,7 @@ def load_vector_store(index_dir: Optional[Path] = None) -> FAISS:
     Raises:
         FileNotFoundError: If the index files do not exist (run ingest.py first).
     """
-    target_dir = index_dir or settings.faiss_index_dir
+    target_dir = Path(index_dir) if index_dir else Path(INDEX_DIR)
     faiss_file = target_dir / "index.faiss"
 
     if not faiss_file.exists():
@@ -49,41 +52,41 @@ def load_vector_store(index_dir: Optional[Path] = None) -> FAISS:
     )
 
 
-def get_retriever(k: Optional[int] = None) -> VectorStoreRetriever:
+def get_retriever(k: int = 3) -> VectorStoreRetriever:
     """Get a LangChain retriever object configured for similarity search.
 
     Args:
-        k: Number of documents to retrieve. Defaults to settings.retriever_k.
+        k: Number of documents to retrieve. Defaults to 3.
 
     Returns:
         VectorStoreRetriever instance.
     """
-    top_k = k or settings.retriever_k
+    top_k = k or 3
     vector_store = load_vector_store()
     return vector_store.as_retriever(search_kwargs={"k": top_k})
 
 
 def retrieve_relevant_documents(
     query: str,
-    k: Optional[int] = None,
+    k: int = 3,
 ) -> List[Document]:
     """Retrieve the top-k most relevant documents for a given query string.
 
     Args:
         query: User question or search query.
-        k: Number of documents to return (defaults to settings.retriever_k).
+        k: Number of documents to return (defaults to 3).
 
     Returns:
         List of matching Document objects.
     """
     vector_store = load_vector_store()
-    top_k = k or settings.retriever_k
+    top_k = k or 3
     return vector_store.similarity_search(query=query, k=top_k)
 
 
 def retrieve_with_scores(
     query: str,
-    k: Optional[int] = None,
+    k: int = 3,
 ) -> List[Tuple[Document, float]]:
     """Retrieve relevant documents along with their similarity distance scores.
 
@@ -91,12 +94,12 @@ def retrieve_with_scores(
 
     Args:
         query: User question or search query.
-        k: Number of documents to return.
+        k: Number of documents to return (defaults to 3).
 
     Returns:
         List of (Document, score) tuples.
     """
     vector_store = load_vector_store()
-    top_k = k or settings.retriever_k
+    top_k = k or 3
     return vector_store.similarity_search_with_score(query=query, k=top_k)
 

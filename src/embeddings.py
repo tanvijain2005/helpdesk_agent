@@ -1,30 +1,22 @@
-"""Local embeddings module for DeskPilot.
+"""Embeddings module for DeskPilot using FastEmbed.
 
-Groq provides high-speed text generation (LLM), but does NOT provide an
-embeddings API endpoint. For vector search, we compute text embeddings locally
-using Hugging Face sentence-transformers.
+Provides a unified get_embeddings() function returning FastEmbedEmbeddings
+configured with EMBEDDING_MODEL from config.
 """
 
 from functools import lru_cache
-from langchain_huggingface import HuggingFaceEmbeddings
-from src.config import settings
+from langchain_community.embeddings import FastEmbedEmbeddings
+
+try:
+    from src.config import EMBEDDING_MODEL
+except ImportError:
+    from config import EMBEDDING_MODEL
 
 
 @lru_cache(maxsize=1)
-def get_embeddings() -> HuggingFaceEmbeddings:
-    """Create and return a cached HuggingFaceEmbeddings instance.
+def get_embeddings() -> FastEmbedEmbeddings:
+    """Return a cached FastEmbedEmbeddings instance using EMBEDDING_MODEL from config.
 
-    We use '@lru_cache(maxsize=1)' so Python keeps the loaded model in memory
-    rather than reloading the weights from disk on every single function call.
-
-    Settings used:
-      - model_name: specified in .env (defaults to 'sentence-transformers/all-MiniLM-L6-v2')
-      - device: 'cpu' ensures compatibility across all machines without needing GPU setup
-      - normalize_embeddings: True normalizes vectors to unit length for cosine similarity
+    Both ingest and retriever use this single function to ensure identical embedding models.
     """
-    return HuggingFaceEmbeddings(
-        model_name=settings.embedding_model,
-        model_kwargs={"device": "cpu"},
-        encode_kwargs={"normalize_embeddings": True},
-    )
-
+    return FastEmbedEmbeddings(model_name=EMBEDDING_MODEL)
