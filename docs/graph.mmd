@@ -5,12 +5,22 @@ config:
 ---
 graph TD;
 	__start__([<p>__start__</p>]):::first
+	router(router)
 	retrieve_docs(retrieve_docs)
 	generate_answer(generate_answer)
+	general_reply(general_reply)
+	web_search(web_search)
+	web_answer(web_answer)
 	__end__([<p>__end__</p>]):::last
-	__start__ --> retrieve_docs;
+	__start__ --> router;
 	retrieve_docs --> generate_answer;
+	router -. &nbsp;general&nbsp; .-> general_reply;
+	router -. &nbsp;HR&nbsp; .-> retrieve_docs;
+	router -. &nbsp;web&nbsp; .-> web_search;
+	web_search --> web_answer;
+	general_reply --> __end__;
 	generate_answer --> __end__;
+	web_answer --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc

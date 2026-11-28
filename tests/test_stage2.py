@@ -47,24 +47,27 @@ def test_retrieve_category_filter():
 
 
 def test_questions_json_composition():
-    """Verify tests/questions.json has 10 questions (7 answerable, 1 partial, 2 missing)."""
+    """Verify tests/questions.json includes the Stage 2 baseline and Stage 4 routed entries."""
     assert QUESTIONS_FILE.exists(), "tests/questions.json must exist"
     with open(QUESTIONS_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
 
     assert isinstance(data, list)
-    assert len(data) == 10
+    assert len(data) >= 12
 
-    counts = {"answerable": 0, "partial": 0, "missing": 0}
+    counts = {"answerable": 0, "partial": 0, "missing": 0, "vague": 0, "web": 0, "general": 0}
+    routes = {"HR": 0, "IT": 0, "web": 0, "general": 0}
     for item in data:
         assert "question" in item and len(item["question"].strip()) > 0
-        assert "type" in item
         assert item["type"] in counts, f"Unexpected type: {item['type']}"
+        assert item.get("route") in routes, f"Unexpected route: {item.get('route')}"
         counts[item["type"]] += 1
+        routes[item["route"]] += 1
 
-    assert counts["answerable"] == 7, f"Expected 7 answerable, got {counts['answerable']}"
-    assert counts["partial"] == 1, f"Expected 1 partial, got {counts['partial']}"
-    assert counts["missing"] == 2, f"Expected 2 missing, got {counts['missing']}"
+    assert counts["answerable"] >= 7
+    assert counts["partial"] >= 1
+    assert counts["missing"] >= 2
+    assert all(routes[r] >= 3 for r in routes)
 
 
 def test_rag_prompt_messages():
