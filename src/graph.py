@@ -1,4 +1,4 @@
-"""Stage 4: Routed LangGraph — HR/IT RAG, general reply, and web search routes."""
+"""Stage 5: Filter retrieved docs, check grounding (supported?), and revise answers."""
 
 import json
 import sys
@@ -21,9 +21,21 @@ from src.retriever import retrieve
 # Initialize once at module load so every node invocation reuses the same client.
 llm = ChatGroq(model=LLM_MODEL, temperature=0, groq_api_key=GROQ_API_KEY)
 
+MAX_REVISIONS = 2
+NO_ANSWER_TEXT = "I couldn't find a reliable answer in the company documents."
+
 
 class RouteDecision(BaseModel):
     category: Literal["HR", "IT", "web", "general"]
+
+
+class DocGrades(BaseModel):
+    relevant: list[int]
+
+
+class SupportCheck(BaseModel):
+    supported: bool
+    unsupported_claims: list[str]
 
 
 ROUTER_PROMPT = ChatPromptTemplate.from_messages(
@@ -39,6 +51,44 @@ ROUTER_PROMPT = ChatPromptTemplate.from_messages(
             "If unsure between a company topic and web, choose HR or IT.",
         ),
         ("human", "{question}"),
+    ]
+)
+
+FILTER_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Given the question and numbered document chunks, return the numbers of chunks "
+            "that contain information useful for answering the question. Keep chunks with "
+            "partial information. Drop chunks that are off-topic.",
+        ),
+        ("human", "Question: {question}\n\nChunks:\n{chunks}"),
+    ]
+)
+
+SUPPORT_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Check every factual claim in the answer against the context. Set supported=true "
+            "only if every claim is backed by the context. List each unsupported claim. "
+            "An answer that says the information was not found counts as supported.",
+        ),
+        ("human", "Context:\n{context}\n\nAnswer:\n{answer}"),
+    ]
+)
+
+REVISE_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Rewrite the answer using ONLY the context. Remove or correct the listed "
+            "unsupported claims. Keep the source citations.",
+        ),
+        (
+            "human",
+            "Context:\n{context}\n\nCurrent answer:\n{answer}\n\nUnsupported claims:\n{claims}",
+        ),
     ]
 )
 
@@ -63,6 +113,9 @@ class State(TypedDict):
     answer: str                              # final grounded response
     category: str                            # router decision: HR, IT, web or general
     web_results: str                         # raw DuckDuckGo output for the web route
+    supported: bool                          # did the answer pass the grounding check
+    unsupported_claims: list[str]            # claims the grader could not find in the docs
+    revise_count: int                        # how many times the answer was revised
 
 
 def router(state: State) -> dict[str, Any]:
@@ -79,14 +132,54 @@ def retrieve_docs(state: State) -> dict[str, Any]:
     return {"retrieved_docs": docs}
 
 
+def filter_docs(state: State) -> dict[str, Any]:
+    """Drop off-topic chunks in one LLM call while keeping partial matches."""
+    docs = state["retrieved_docs"]
+    if not docs:
+        return {"retrieved_docs": []}
+    numbered = "\n\n".join(f"[{i}] ({d['source']}): {d['text']}" for i, d in enumerate(docs))
+    grades = llm.with_structured_output(DocGrades).invoke(
+        FILTER_PROMPT.format_messages(question=state["original_question"], chunks=numbered)
+    )
+    kept = [docs[i] for i in dict.fromkeys(grades.relevant) if 0 <= i < len(docs)]
+    return {"retrieved_docs": kept}
+
+
 def generate_answer(state: State) -> dict[str, Any]:
     """Format retrieved context into RAG_PROMPT and generate a grounded answer."""
     messages = RAG_PROMPT.format_messages(
         context=format_context(state["retrieved_docs"]),
         question=state["original_question"],
     )
+    return {"answer": llm.invoke(messages).content.strip()}
+
+
+def check_supported(state: State) -> dict[str, Any]:
+    """Verify every factual claim in the draft answer against the kept chunks."""
+    result = llm.with_structured_output(SupportCheck).invoke(
+        SUPPORT_PROMPT.format_messages(
+            context=format_context(state["retrieved_docs"]),
+            answer=state["answer"],
+        )
+    )
+    return {"supported": result.supported, "unsupported_claims": result.unsupported_claims}
+
+
+def revise_answer(state: State) -> dict[str, Any]:
+    """Rewrite the draft answer to remove or fix unsupported claims."""
+    claims = "\n".join(f"- {c}" for c in state["unsupported_claims"]) or "None"
+    messages = REVISE_PROMPT.format_messages(
+        context=format_context(state["retrieved_docs"]),
+        answer=state["answer"],
+        claims=claims,
+    )
     text = llm.invoke(messages).content.strip()
-    return {"answer": text, "messages": [AIMessage(content=text)]}
+    return {"answer": text, "revise_count": state["revise_count"] + 1}
+
+
+def no_answer(state: State) -> dict[str, Any]:
+    """Temporary stub for missing/ungrounded answers; Stage 7 replaces this with ticket creation."""
+    return {"answer": NO_ANSWER_TEXT}
 
 
 def general_reply(state: State) -> dict[str, Any]:
@@ -98,8 +191,7 @@ def general_reply(state: State) -> dict[str, Any]:
             "clarifying question. Never invent or guess company policy."
         )
     )
-    text = llm.invoke([system, *state["messages"]]).content.strip()
-    return {"answer": text, "messages": [AIMessage(content=text)]}
+    return {"answer": llm.invoke([system, *state["messages"]]).content.strip()}
 
 
 def web_search(state: State) -> dict[str, Any]:
@@ -125,16 +217,41 @@ def web_answer(state: State) -> dict[str, Any]:
             question=state["original_question"],
         )
         text = llm.invoke(messages).content.strip()
-    return {"answer": text, "messages": [AIMessage(content=text)]}
+    return {"answer": text}
+
+
+def reply(state: State) -> dict[str, Any]:
+    """Append the final answer to conversation history."""
+    return {"messages": [AIMessage(content=state["answer"])]}
+
+
+def after_filter(state: State) -> str:
+    return "generate_answer" if state["retrieved_docs"] else "no_answer"
+
+
+def after_supported(state: State) -> str:
+    if state["supported"]:
+        return "reply"
+    if state["revise_count"] >= MAX_REVISIONS:
+        return "no_answer"
+    return "revise_answer"
 
 
 builder = StateGraph(State)
-builder.add_node("router", router)
-builder.add_node("retrieve_docs", retrieve_docs)
-builder.add_node("generate_answer", generate_answer)
-builder.add_node("general_reply", general_reply)
-builder.add_node("web_search", web_search)
-builder.add_node("web_answer", web_answer)
+for name, fn in [
+    ("router", router),
+    ("retrieve_docs", retrieve_docs),
+    ("filter_docs", filter_docs),
+    ("generate_answer", generate_answer),
+    ("check_supported", check_supported),
+    ("revise_answer", revise_answer),
+    ("no_answer", no_answer),
+    ("general_reply", general_reply),
+    ("web_search", web_search),
+    ("web_answer", web_answer),
+    ("reply", reply),
+]:
+    builder.add_node(name, fn)
 
 builder.add_edge(START, "router")
 builder.add_conditional_edges(
@@ -142,11 +259,20 @@ builder.add_conditional_edges(
     lambda s: s["category"],
     {"HR": "retrieve_docs", "IT": "retrieve_docs", "web": "web_search", "general": "general_reply"},
 )
-builder.add_edge("retrieve_docs", "generate_answer")
-builder.add_edge("generate_answer", END)
-builder.add_edge("general_reply", END)
+builder.add_edge("retrieve_docs", "filter_docs")
+builder.add_conditional_edges("filter_docs", after_filter, {"generate_answer": "generate_answer", "no_answer": "no_answer"})
+builder.add_edge("generate_answer", "check_supported")
+builder.add_conditional_edges(
+    "check_supported",
+    after_supported,
+    {"reply": "reply", "revise_answer": "revise_answer", "no_answer": "no_answer"},
+)
+builder.add_edge("revise_answer", "check_supported")
 builder.add_edge("web_search", "web_answer")
-builder.add_edge("web_answer", END)
+builder.add_edge("general_reply", "reply")
+builder.add_edge("web_answer", "reply")
+builder.add_edge("no_answer", "reply")
+builder.add_edge("reply", END)
 graph = builder.compile()
 
 
@@ -161,6 +287,9 @@ def run_graph(question: str) -> State:
             "answer": "",
             "category": "",
             "web_results": "",
+            "supported": False,
+            "unsupported_claims": [],
+            "revise_count": 0,
         }
     )
 
@@ -175,7 +304,7 @@ if __name__ == "__main__":
         print(mermaid)
     elif arg == "--all":
         questions = json.loads(Path("tests/questions.json").read_text(encoding="utf-8"))
-        results, routed, correct = [], 0, 0
+        results, routes_ok, outcomes_ok, total = [], 0, 0, len(questions)
         for idx, item in enumerate(questions):
             for attempt in range(4):
                 try:
@@ -186,22 +315,44 @@ if __name__ == "__main__":
                         time.sleep(3 * (2**attempt))
                     else:
                         raise
-            expected, actual = item.get("route", ""), state["category"]
-            mismatch = bool(expected and expected != actual)
-            if expected:
-                routed += 1
-                correct += int(not mismatch)
+            exp_route, act_route = item.get("route", ""), state["category"]
+            exp_out = item.get("outcome", "answer")
+            act_out = "no_answer" if state["answer"] == NO_ANSWER_TEXT else "answer"
+            route_bad, out_bad = exp_route != act_route, exp_out != act_out
+            routes_ok += int(not route_bad)
+            outcomes_ok += int(not out_bad)
             sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
-            flag = " [MISMATCH]" if mismatch else ""
-            print(f"[{idx + 1}/{len(questions)}] expected={expected} actual={actual}{flag}\nQ: {item['question']}\nA: {state['answer']}\nSources: {sources}\n")
-            results.append({"question": item["question"], "expected_route": expected, "actual_route": actual, "mismatch": mismatch, "answer": state["answer"], "sources": sources})
-            if idx < len(questions) - 1:
+            flag = " [MISMATCH]" if (route_bad or out_bad) else ""
+            print(
+                f"[{idx + 1}/{total}] route={act_route}(exp={exp_route}) outcome={act_out}(exp={exp_out}) "
+                f"kept={len(state['retrieved_docs'])} revise={state['revise_count']}{flag}\n"
+                f"Q: {item['question']}\nA: {state['answer']}\nSources: {sources}\n"
+            )
+            results.append(
+                {
+                    "question": item["question"],
+                    "expected_route": exp_route,
+                    "actual_route": act_route,
+                    "expected_outcome": exp_out,
+                    "actual_outcome": act_out,
+                    "kept_chunks": len(state["retrieved_docs"]),
+                    "revise_count": state["revise_count"],
+                    "mismatch": route_bad or out_bad,
+                    "answer": state["answer"],
+                    "sources": sources,
+                }
+            )
+            if idx < total - 1:
                 time.sleep(2)
-        print(f"routes correct: {correct}/{routed}")
+        print(f"routes correct: {routes_ok}/{total}\noutcomes correct: {outcomes_ok}/{total}")
         Path("tests/results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     elif arg:
         state = run_graph(arg)
         sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
-        print(f"Route: {state['category']}\n\nAnswer:\n{state['answer']}\n\nSources: {sources}")
+        print(
+            f"Route: {state['category']} | Kept: {len(state['retrieved_docs'])} | "
+            f"Supported: {state['supported']} | Revisions: {state['revise_count']}\n\n"
+            f"Answer:\n{state['answer']}\n\nSources: {sources}"
+        )
     else:
         print('Usage: uv run python -m src.graph "question" | --all | --draw')

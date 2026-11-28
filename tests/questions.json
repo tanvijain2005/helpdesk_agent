@@ -2,86 +2,121 @@
   {
     "question": "How many days of Casual Leave do full-time employees receive per calendar year?",
     "type": "answerable",
-    "route": "HR"
+    "route": "HR",
+    "outcome": "answer"
   },
   {
     "question": "What is the monthly connectivity allowance for remote employees, and what is the submission deadline?",
     "type": "answerable",
-    "route": "HR"
+    "route": "HR",
+    "outcome": "answer"
   },
   {
     "question": "Which VPN client software is required and what is the portal address for US East and Central?",
     "type": "answerable",
-    "route": "IT"
+    "route": "IT",
+    "outcome": "answer"
   },
   {
     "question": "What are the password complexity requirements for Northwind corporate accounts?",
     "type": "answerable",
-    "route": "IT"
+    "route": "IT",
+    "outcome": "answer"
   },
   {
     "question": "What primary laptops are issued to employees in the Engineering and Product tier?",
     "type": "answerable",
-    "route": "IT"
+    "route": "IT",
+    "outcome": "answer"
   },
   {
     "question": "How many weeks of fully paid parental leave are primary caregivers entitled to?",
     "type": "answerable",
-    "route": "HR"
+    "route": "HR",
+    "outcome": "answer"
   },
   {
     "question": "How many consecutive failed login attempts cause an account to be locked out, and within what time window?",
     "type": "answerable",
-    "route": "IT"
+    "route": "IT",
+    "outcome": "answer"
   },
   {
     "question": "Can unused Casual Leave be carried over to the next calendar year or encashed?",
     "type": "partial",
-    "route": "HR"
+    "route": "HR",
+    "outcome": "answer"
+  },
+  {
+    "question": "What is the one-time setup stipend for buying a home office desk or ergonomic chair?",
+    "type": "partial",
+    "route": "HR",
+    "outcome": "answer"
+  },
+  {
+    "question": "How long does an account lockout last before an automatic retry is allowed?",
+    "type": "partial",
+    "route": "IT",
+    "outcome": "answer"
   },
   {
     "question": "What is the reimbursement limit or allowance for purchasing an ergonomic standing desk?",
     "type": "missing",
-    "route": "HR"
+    "route": "HR",
+    "outcome": "no_answer"
   },
   {
     "question": "What are the overtime pay rates and eligibility rules for non-exempt staff working extra hours?",
     "type": "missing",
-    "route": "HR"
+    "route": "HR",
+    "outcome": "no_answer"
+  },
+  {
+    "question": "What is the process for requesting a second monitor for my workstation?",
+    "type": "missing",
+    "route": "IT",
+    "outcome": "no_answer"
   },
   {
     "question": "it's not working",
     "type": "vague",
-    "route": "IT"
+    "route": "IT",
+    "outcome": "answer"
   },
   {
     "question": "What does HTTP 429 Too Many Requests mean?",
     "type": "web",
-    "route": "web"
+    "route": "web",
+    "outcome": "answer"
   },
   {
     "question": "What is the latest LTS version of Python?",
     "type": "web",
-    "route": "web"
+    "route": "web",
+    "outcome": "answer"
   },
   {
     "question": "How do I flush DNS cache on Windows 11?",
     "type": "web",
-    "route": "web"
+    "route": "web",
+    "outcome": "answer"
   },
   {
     "question": "Hello! How are you doing today?",
     "type": "general",
-    "route": "general"
+    "route": "general",
+    "outcome": "answer"
   },
   {
     "question": "Thanks for your help!",
     "type": "general",
-    "route": "general"
+    "route": "general",
+    "outcome": "answer"
   },
   {
     "question": "Good morning, what can you help me with?",
     "type": "general",
-    "route": "general"
+    "route": "general",
+    "outcome": "answer"
   }
 ]
