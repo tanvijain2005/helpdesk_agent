@@ -1,0 +1,89 @@
+[
+  {
+    "question": "How many days of Casual Leave do full-time employees receive per calendar year?",
+    "type": "answerable",
+    "answer": "Full-time employees receive an annual allocation of 12 days of Casual Leave per calendar year.\n\nSources: leave_policy.md",
+    "sources": [
+      "leave_policy.md",
+      "wfh_policy.md"
+    ]
+  },
+  {
+    "question": "What is the monthly connectivity allowance for remote employees, and what is the submission deadline?",
+    "type": "answerable",
+    "answer": "The monthly connectivity allowance is $75 per month for active hybrid and approved full-time remote staff. Monthly expense claims must be submitted through Expensify no later than the 25th of each calendar month.\n\nSources: wfh_policy.md",
+    "sources": [
+      "wfh_policy.md"
+    ]
+  },
+  {
+    "question": "Which VPN client software is required and what is the portal address for US East and Central?",
+    "type": "answerable",
+    "answer": "The required VPN client software is **GlobalProtect**. The portal address for the US East and Central region is `vpn.northwindlabs.com`.\n\nSources: vpn_setup.md",
+    "sources": [
+      "vpn_setup.md"
+    ]
+  },
+  {
+    "question": "What are the password complexity requirements for Northwind corporate accounts?",
+    "type": "answerable",
+    "answer": "Based on the provided documents, the password complexity requirements for Northwind Labs domain accounts, Google Workspace profiles, and internal production systems are as follows:\n\n*   **Minimum Length:** At least 14 characters.\n*   **Character Types:** Must include at least one uppercase letter (A-Z), one lowercase letter (a-z), one numeric digit (0-9), and one non-alphanumeric symbol (from the set `!@#$%^&*()_+-=`).\n*   **Prohibited Content:** The password cannot contain the user's first name, last name, or username.\n\nSources: password_reset.md",
+    "sources": [
+      "password_reset.md",
+      "vpn_setup.md",
+      "wfh_policy.md"
+    ]
+  },
+  {
+    "question": "What primary laptops are issued to employees in the Engineering and Product tier?",
+    "type": "answerable",
+    "answer": "Employees in the Engineering and Product tier receive either an Apple MacBook Pro 16-inch (Apple M3 Pro chip, 36GB Unified Memory, 512GB SSD) or a Dell XPS 15 (Intel Core i7-13700H, 32GB DDR5 RAM, 1TB NVMe SSD, Windows 11 Pro).\n\nSources: hardware_policy.md",
+    "sources": [
+      "hardware_policy.md"
+    ]
+  },
+  {
+    "question": "How many weeks of fully paid parental leave are primary caregivers entitled to?",
+    "type": "answerable",
+    "answer": "Primary caregivers are entitled to 16 weeks of fully paid parental leave.\n\nSources: leave_policy.md",
+    "sources": [
+      "leave_policy.md"
+    ]
+  },
+  {
+    "question": "How many consecutive failed login attempts cause an account to be locked out, and within what time window?",
+    "type": "answerable",
+    "answer": "An account is automatically locked after 5 consecutive failed authentication attempts within a rolling 15-minute window.\n\nSources: password_reset.md",
+    "sources": [
+      "password_reset.md"
+    ]
+  },
+  {
+    "question": "Can unused Casual Leave be carried over to the next calendar year or encashed?",
+    "type": "partial",
+    "answer": "I couldn't find this in the documents\n\nSources: leave_policy.md",
+    "sources": [
+      "leave_policy.md",
+      "password_reset.md"
+    ]
+  },
+  {
+    "question": "What is the reimbursement limit or allowance for purchasing an ergonomic standing desk?",
+    "type": "missing",
+    "answer": "I couldn't find this in the documents\n\nSources: wfh_policy.md, leave_policy.md, hardware_policy.md",
+    "sources": [
+      "wfh_policy.md",
+      "leave_policy.md",
+      "hardware_policy.md"
+    ]
+  },
+  {
+    "question": "What are the overtime pay rates and eligibility rules for non-exempt staff working extra hours?",
+    "type": "missing",
+    "answer": "I couldn't find this in the documents\n\nSources: wfh_policy.md, leave_policy.md",
+    "sources": [
+      "wfh_policy.md",
+      "leave_policy.md"
+    ]
+  }
+]

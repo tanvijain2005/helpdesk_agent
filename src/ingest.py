@@ -95,9 +95,5 @@ def run_ingest(
     return vector_store
 
 
-# Backward compatibility alias
-run_ingestion = run_ingest
-
-
 if __name__ == "__main__":
     run_ingest()

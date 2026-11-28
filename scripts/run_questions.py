@@ -25,8 +25,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import groq
-
 from scripts.ask import ask
 
 
@@ -65,30 +63,15 @@ def run_benchmark():
         print(f"Question: {q_text}")
         print("-" * 80)
 
-        # Rate-limit retry loop (up to 3 retries)
-        retries = 3
-        backoff = 3.0
-        response_data = None
-
-        for attempt in range(1, retries + 2):
-            try:
-                response_data = ask(question=q_text, k=4)
-                break
-            except (groq.RateLimitError, Exception) as exc:
-                err_msg = str(exc).lower()
-                is_rate_limit = isinstance(exc, groq.RateLimitError) or "429" in err_msg or "rate limit" in err_msg
-                if is_rate_limit and attempt <= retries:
-                    print(f"  [Rate Limit 429] Waiting {backoff:.1f}s before retry {attempt}/{retries}...")
-                    time.sleep(backoff)
-                    backoff *= 2
-                else:
-                    print(f"  [Error] Failed to process query after retries: {exc}")
-                    response_data = {
-                        "question": q_text,
-                        "answer": f"Error: {exc}",
-                        "sources": [],
-                    }
-                    break
+        try:
+            response_data = ask(question=q_text, k=4)
+        except Exception as exc:
+            print(f"  [Error] Failed to process query: {exc}")
+            response_data = {
+                "question": q_text,
+                "answer": f"Error: {exc}",
+                "sources": [],
+            }
 
         answer = response_data.get("answer", "") if response_data else "No response"
         sources = response_data.get("sources", []) if response_data else []

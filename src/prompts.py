@@ -51,7 +51,3 @@ def format_context(docs: List[Dict[str, Any]]) -> str:
         text = doc.get("text", "").strip()
         formatted.append(f"--- Document Chunk {i} [Source: {source}] ---\n{text}")
     return "\n\n".join(formatted)
-
-
-# Backward compatibility alias
-format_docs_for_prompt = format_context

@@ -12,8 +12,8 @@ project_root = Path(__file__).resolve().parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from src.ingest import run_ingestion
+from src.ingest import run_ingest
 
 if __name__ == "__main__":
-    run_ingestion()
+    run_ingest()
 
