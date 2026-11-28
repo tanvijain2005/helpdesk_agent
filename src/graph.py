@@ -69,12 +69,12 @@ if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     if arg == "--draw":
         mermaid = graph.get_graph().draw_mermaid()
-        out = Path("docs/graph_stage3.mmd")
+        out = Path("docs/graph.mmd")
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(mermaid, encoding="utf-8")
         print(mermaid)
     elif arg == "--all":
-        questions = json.loads(Path("tests/questions_stage2.json").read_text(encoding="utf-8"))
+        questions = json.loads(Path("tests/questions.json").read_text(encoding="utf-8"))
         results = []
         for idx, item in enumerate(questions):
             for attempt in range(4):
@@ -87,11 +87,11 @@ if __name__ == "__main__":
                     else:
                         raise
             sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
-            print(f"[{idx + 1}/10] ({item['type']}) {item['question']}\nAnswer: {state['answer']}\nSources: {sources}\n")
+            print(f"[{idx + 1}/{len(questions)}] ({item['type']}) {item['question']}\nAnswer: {state['answer']}\nSources: {sources}\n")
             results.append({"question": item["question"], "type": item["type"], "answer": state["answer"], "sources": sources})
             if idx < len(questions) - 1:
                 time.sleep(2)
-        Path("tests/results_stage3.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+        Path("tests/results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     elif arg:
         state = run_graph(arg)
         sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))

@@ -36,6 +36,7 @@ data/faiss_index/
 .pytest_cache/
 .coverage
 htmlcov/
+tests/results.json
 
 # IDE & OS Files
 .vscode/

@@ -8,7 +8,7 @@ from src.retriever import get_vectorstore, retrieve
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-QUESTIONS_FILE = PROJECT_ROOT / "tests" / "questions_stage2.json"
+QUESTIONS_FILE = PROJECT_ROOT / "tests" / "questions.json"
 
 
 def test_get_vectorstore():
@@ -47,8 +47,8 @@ def test_retrieve_category_filter():
 
 
 def test_questions_json_composition():
-    """Verify tests/questions_stage2.json has 10 questions (7 answerable, 1 partial, 2 missing)."""
-    assert QUESTIONS_FILE.exists(), "tests/questions_stage2.json must exist"
+    """Verify tests/questions.json has 10 questions (7 answerable, 1 partial, 2 missing)."""
+    assert QUESTIONS_FILE.exists(), "tests/questions.json must exist"
     with open(QUESTIONS_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
 
