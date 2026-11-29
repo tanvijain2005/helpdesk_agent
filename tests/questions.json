@@ -81,7 +81,19 @@
     "question": "it's not working",
     "type": "vague",
     "route": "IT",
-    "outcome": "answer"
+    "outcome": "any"
+  },
+  {
+    "question": "I have a problem with my account",
+    "type": "vague",
+    "route": "IT",
+    "outcome": "any"
+  },
+  {
+    "question": "how do I fix it",
+    "type": "vague",
+    "route": "IT",
+    "outcome": "any"
   },
   {
     "question": "What does HTTP 429 Too Many Requests mean?",

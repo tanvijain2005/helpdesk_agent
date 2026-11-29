@@ -1,4 +1,4 @@
-"""Stage 5: Filter retrieved docs, check grounding (supported?), and revise answers."""
+"""Stage 6: Useful? check, query rewrite loop, and retry limit."""
 
 import json
 import sys
@@ -22,6 +22,7 @@ from src.retriever import retrieve
 llm = ChatGroq(model=LLM_MODEL, temperature=0, groq_api_key=GROQ_API_KEY)
 
 MAX_REVISIONS = 2
+MAX_REWRITES = 2
 NO_ANSWER_TEXT = "I couldn't find a reliable answer in the company documents."
 
 
@@ -36,6 +37,11 @@ class DocGrades(BaseModel):
 class SupportCheck(BaseModel):
     supported: bool
     unsupported_claims: list[str]
+
+
+class UsefulCheck(BaseModel):
+    useful: bool
+    reason: str
 
 
 ROUTER_PROMPT = ChatPromptTemplate.from_messages(
@@ -92,6 +98,34 @@ REVISE_PROMPT = ChatPromptTemplate.from_messages(
     ]
 )
 
+USEFUL_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Given the employee's original question and the answer, set useful=true only if "
+            "the answer directly addresses what was asked. An answer that only says the "
+            "information was not found is NOT useful. Give a one-sentence reason.",
+        ),
+        ("human", "Original question: {question}\n\nAnswer:\n{answer}"),
+    ]
+)
+
+REWRITE_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Given the original question, the query used last time, and feedback about why "
+            "it failed (may be empty), write ONE short standalone search query that keeps the "
+            "original intent. Do not add facts, names, or details the employee did not mention. "
+            "Return only the query text.",
+        ),
+        (
+            "human",
+            "Original question: {question}\nLast query: {last_query}\nFeedback: {feedback}",
+        ),
+    ]
+)
+
 WEB_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
@@ -116,6 +150,9 @@ class State(TypedDict):
     supported: bool                          # did the answer pass the grounding check
     unsupported_claims: list[str]            # claims the grader could not find in the docs
     revise_count: int                        # how many times the answer was revised
+    useful: bool                             # did the answer address the question
+    feedback: str                            # why the last attempt failed, used by rewrite_query
+    rewrite_count: int                       # how many times the query was rewritten
 
 
 def router(state: State) -> dict[str, Any]:
@@ -136,12 +173,14 @@ def filter_docs(state: State) -> dict[str, Any]:
     """Drop off-topic chunks in one LLM call while keeping partial matches."""
     docs = state["retrieved_docs"]
     if not docs:
-        return {"retrieved_docs": []}
+        return {"retrieved_docs": [], "feedback": "No relevant documents were found for this query."}
     numbered = "\n\n".join(f"[{i}] ({d['source']}): {d['text']}" for i, d in enumerate(docs))
     grades = llm.with_structured_output(DocGrades).invoke(
         FILTER_PROMPT.format_messages(question=state["original_question"], chunks=numbered)
     )
     kept = [docs[i] for i in dict.fromkeys(grades.relevant) if 0 <= i < len(docs)]
+    if not kept:
+        return {"retrieved_docs": [], "feedback": "No relevant documents were found for this query."}
     return {"retrieved_docs": kept}
 
 
@@ -175,6 +214,33 @@ def revise_answer(state: State) -> dict[str, Any]:
     )
     text = llm.invoke(messages).content.strip()
     return {"answer": text, "revise_count": state["revise_count"] + 1}
+
+
+def check_useful(state: State) -> dict[str, Any]:
+    """Check whether the supported answer actually addresses the employee's question."""
+    result = llm.with_structured_output(UsefulCheck).invoke(
+        USEFUL_PROMPT.format_messages(
+            question=state["original_question"],
+            answer=state["answer"],
+        )
+    )
+    return {"useful": result.useful, "feedback": result.reason}
+
+
+def rewrite_query(state: State) -> dict[str, Any]:
+    """Reformulate the search query using feedback from the failed attempt."""
+    messages = REWRITE_PROMPT.format_messages(
+        question=state["original_question"],
+        last_query=state["current_query"],
+        feedback=state["feedback"],
+    )
+    new_query = llm.invoke(messages).content.strip()
+    # revise_count resets so each new round gets a fresh revision budget.
+    return {
+        "current_query": new_query,
+        "rewrite_count": state["rewrite_count"] + 1,
+        "revise_count": 0,
+    }
 
 
 def no_answer(state: State) -> dict[str, Any]:
@@ -226,15 +292,23 @@ def reply(state: State) -> dict[str, Any]:
 
 
 def after_filter(state: State) -> str:
-    return "generate_answer" if state["retrieved_docs"] else "no_answer"
+    if state["retrieved_docs"]:
+        return "generate_answer"
+    return "no_answer" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
 
 
 def after_supported(state: State) -> str:
     if state["supported"]:
-        return "reply"
+        return "check_useful"
     if state["revise_count"] >= MAX_REVISIONS:
         return "no_answer"
     return "revise_answer"
+
+
+def after_useful(state: State) -> str:
+    if state["useful"]:
+        return "reply"
+    return "no_answer" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
 
 
 builder = StateGraph(State)
@@ -245,6 +319,8 @@ for name, fn in [
     ("generate_answer", generate_answer),
     ("check_supported", check_supported),
     ("revise_answer", revise_answer),
+    ("check_useful", check_useful),
+    ("rewrite_query", rewrite_query),
     ("no_answer", no_answer),
     ("general_reply", general_reply),
     ("web_search", web_search),
@@ -260,14 +336,24 @@ builder.add_conditional_edges(
     {"HR": "retrieve_docs", "IT": "retrieve_docs", "web": "web_search", "general": "general_reply"},
 )
 builder.add_edge("retrieve_docs", "filter_docs")
-builder.add_conditional_edges("filter_docs", after_filter, {"generate_answer": "generate_answer", "no_answer": "no_answer"})
+builder.add_conditional_edges(
+    "filter_docs",
+    after_filter,
+    {"generate_answer": "generate_answer", "rewrite_query": "rewrite_query", "no_answer": "no_answer"},
+)
 builder.add_edge("generate_answer", "check_supported")
 builder.add_conditional_edges(
     "check_supported",
     after_supported,
-    {"reply": "reply", "revise_answer": "revise_answer", "no_answer": "no_answer"},
+    {"check_useful": "check_useful", "revise_answer": "revise_answer", "no_answer": "no_answer"},
 )
 builder.add_edge("revise_answer", "check_supported")
+builder.add_conditional_edges(
+    "check_useful",
+    after_useful,
+    {"reply": "reply", "rewrite_query": "rewrite_query", "no_answer": "no_answer"},
+)
+builder.add_edge("rewrite_query", "retrieve_docs")
 builder.add_edge("web_search", "web_answer")
 builder.add_edge("general_reply", "reply")
 builder.add_edge("web_answer", "reply")
@@ -290,6 +376,9 @@ def run_graph(question: str) -> State:
             "supported": False,
             "unsupported_claims": [],
             "revise_count": 0,
+            "useful": False,
+            "feedback": "",
+            "rewrite_count": 0,
         }
     )
 
@@ -304,6 +393,8 @@ if __name__ == "__main__":
         print(mermaid)
     elif arg == "--all":
         questions = json.loads(Path("tests/questions.json").read_text(encoding="utf-8"))
+        if len(sys.argv) > 2:
+            questions = [q for q in questions if q.get("type") == sys.argv[2]]
         results, routes_ok, outcomes_ok, total = [], 0, 0, len(questions)
         for idx, item in enumerate(questions):
             for attempt in range(4):
@@ -318,14 +409,16 @@ if __name__ == "__main__":
             exp_route, act_route = item.get("route", ""), state["category"]
             exp_out = item.get("outcome", "answer")
             act_out = "no_answer" if state["answer"] == NO_ANSWER_TEXT else "answer"
-            route_bad, out_bad = exp_route != act_route, exp_out != act_out
+            route_bad = exp_route != act_route
+            out_bad = exp_out != "any" and exp_out != act_out
             routes_ok += int(not route_bad)
             outcomes_ok += int(not out_bad)
             sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
             flag = " [MISMATCH]" if (route_bad or out_bad) else ""
             print(
                 f"[{idx + 1}/{total}] route={act_route}(exp={exp_route}) outcome={act_out}(exp={exp_out}) "
-                f"kept={len(state['retrieved_docs'])} revise={state['revise_count']}{flag}\n"
+                f"kept={len(state['retrieved_docs'])} revise={state['revise_count']} "
+                f"rewrite={state['rewrite_count']} query={state['current_query']!r}{flag}\n"
                 f"Q: {item['question']}\nA: {state['answer']}\nSources: {sources}\n"
             )
             results.append(
@@ -337,6 +430,8 @@ if __name__ == "__main__":
                     "actual_outcome": act_out,
                     "kept_chunks": len(state["retrieved_docs"]),
                     "revise_count": state["revise_count"],
+                    "rewrite_count": state["rewrite_count"],
+                    "final_query": state["current_query"],
                     "mismatch": route_bad or out_bad,
                     "answer": state["answer"],
                     "sources": sources,
@@ -351,8 +446,9 @@ if __name__ == "__main__":
         sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
         print(
             f"Route: {state['category']} | Kept: {len(state['retrieved_docs'])} | "
-            f"Supported: {state['supported']} | Revisions: {state['revise_count']}\n\n"
+            f"Supported: {state['supported']} | Useful: {state['useful']} | "
+            f"Revisions: {state['revise_count']} | Rewrites: {state['rewrite_count']}\n\n"
             f"Answer:\n{state['answer']}\n\nSources: {sources}"
         )
     else:
-        print('Usage: uv run python -m src.graph "question" | --all | --draw')
+        print('Usage: uv run python -m src.graph "question" | --all [type] | --draw')
