@@ -13,7 +13,8 @@ graph TD;
 	revise_answer(revise_answer)
 	check_useful(check_useful)
 	rewrite_query(rewrite_query)
-	no_answer(no_answer)
+	draft_ticket(draft_ticket)
+	create_ticket(create_ticket)
 	general_reply(general_reply)
 	web_search(web_search)
 	web_answer(web_answer)
@@ -21,17 +22,18 @@ graph TD;
 	__end__([<p>__end__</p>]):::last
 	__start__ --> router;
 	check_supported -.-> check_useful;
-	check_supported -.-> no_answer;
+	check_supported -.-> draft_ticket;
 	check_supported -.-> revise_answer;
-	check_useful -.-> no_answer;
+	check_useful -.-> draft_ticket;
 	check_useful -.-> reply;
 	check_useful -.-> rewrite_query;
+	create_ticket --> reply;
+	draft_ticket --> create_ticket;
+	filter_docs -.-> draft_ticket;
 	filter_docs -.-> generate_answer;
-	filter_docs -.-> no_answer;
 	filter_docs -.-> rewrite_query;
 	general_reply --> reply;
 	generate_answer --> check_supported;
-	no_answer --> reply;
 	retrieve_docs --> filter_docs;
 	revise_answer --> check_supported;
 	rewrite_query --> retrieve_docs;

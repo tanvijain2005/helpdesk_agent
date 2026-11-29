@@ -55,7 +55,7 @@ def test_questions_json_composition():
     assert isinstance(data, list)
     assert len(data) >= 12
 
-    counts = {"answerable": 0, "partial": 0, "missing": 0, "vague": 0, "web": 0, "general": 0}
+    counts = {"answerable": 0, "partial": 0, "missing": 0, "vague": 0, "web": 0, "general": 0, "hardware": 0}
     routes = {"HR": 0, "IT": 0, "web": 0, "general": 0}
     for item in data:
         assert "question" in item and len(item["question"].strip()) > 0

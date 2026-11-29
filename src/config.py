@@ -22,6 +22,7 @@ EMBEDDING_MODEL: str = os.getenv(
     "EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
 ).strip()
 INDEX_DIR: str = os.getenv("INDEX_DIR", "faiss_index").strip()
+DB_PATH: str = os.getenv("DB_PATH", "deskpilot.db").strip()
 
 # Validate that a real GROQ_API_KEY is provided
 if not GROQ_API_KEY or GROQ_API_KEY == "your_groq_api_key_here":

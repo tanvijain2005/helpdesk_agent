@@ -1,4 +1,4 @@
-"""Stage 6: Useful? check, query rewrite loop, and retry limit."""
+"""Stage 7: Draft ticket and Create ticket."""
 
 import json
 import sys
@@ -14,7 +14,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel
 
-from src.config import GROQ_API_KEY, LLM_MODEL
+from src.config import DB_PATH, GROQ_API_KEY, LLM_MODEL
+from src.db import insert_ticket, list_tickets
 from src.prompts import RAG_PROMPT, format_context
 from src.retriever import retrieve
 
@@ -23,7 +24,6 @@ llm = ChatGroq(model=LLM_MODEL, temperature=0, groq_api_key=GROQ_API_KEY)
 
 MAX_REVISIONS = 2
 MAX_REWRITES = 2
-NO_ANSWER_TEXT = "I couldn't find a reliable answer in the company documents."
 
 
 class RouteDecision(BaseModel):
@@ -42,6 +42,12 @@ class SupportCheck(BaseModel):
 class UsefulCheck(BaseModel):
     useful: bool
     reason: str
+
+
+class TicketDraft(BaseModel):
+    category: Literal["HR", "IT", "hardware", "other"]
+    summary: str
+    priority: Literal["low", "medium", "high"]
 
 
 ROUTER_PROMPT = ChatPromptTemplate.from_messages(
@@ -138,6 +144,23 @@ WEB_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
     ]
 )
 
+TICKET_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Given the employee's question and feedback about why it could not be answered "
+            "(may be empty), fill in the ticket:\n"
+            "- category: 'hardware' for requests for physical equipment (laptop, monitor, "
+            "keyboard, desk); otherwise 'HR' or 'IT'; 'other' if neither.\n"
+            "- summary: one clear sentence a support agent can act on, no greetings.\n"
+            "- priority: 'high' = blocks the employee from working or affects many people "
+            "(cannot log in, no laptop, VPN down); 'medium' = needed soon but there is a "
+            "workaround; 'low' = information or policy requests.",
+        ),
+        ("human", "Question: {question}\n\nFeedback: {feedback}"),
+    ]
+)
+
 
 class State(TypedDict):
     messages: Annotated[list, add_messages]  # conversation history
@@ -153,6 +176,8 @@ class State(TypedDict):
     useful: bool                             # did the answer address the question
     feedback: str                            # why the last attempt failed, used by rewrite_query
     rewrite_count: int                       # how many times the query was rewritten
+    ticket_draft: dict                       # category, summary and priority filled by draft_ticket
+    ticket_id: int                           # id of the saved ticket, 0 if none
 
 
 def router(state: State) -> dict[str, Any]:
@@ -243,9 +268,30 @@ def rewrite_query(state: State) -> dict[str, Any]:
     }
 
 
-def no_answer(state: State) -> dict[str, Any]:
-    """Temporary stub for missing/ungrounded answers; Stage 7 replaces this with ticket creation."""
-    return {"answer": NO_ANSWER_TEXT}
+def draft_ticket(state: State) -> dict[str, Any]:
+    """Fill in structured ticket fields from the unanswered question and feedback."""
+    draft = llm.with_structured_output(TicketDraft).invoke(
+        TICKET_PROMPT.format_messages(
+            question=state["original_question"],
+            feedback=state["feedback"],
+        )
+    )
+    return {"ticket_draft": draft.model_dump()}
+
+
+def create_ticket(state: State) -> dict[str, Any]:
+    """Save the drafted ticket to SQLite and return the confirmation message."""
+    draft = state["ticket_draft"]
+    ticket_id = insert_ticket(state["original_question"], **draft)
+    priority = draft["priority"]
+    category = draft["category"]
+    return {
+        "ticket_id": ticket_id,
+        "answer": (
+            f"I couldn't find a reliable answer in the company documents, so I raised "
+            f"ticket #{ticket_id} ({priority} priority, {category}). Someone from the team will follow up."
+        ),
+    }
 
 
 def general_reply(state: State) -> dict[str, Any]:
@@ -294,21 +340,21 @@ def reply(state: State) -> dict[str, Any]:
 def after_filter(state: State) -> str:
     if state["retrieved_docs"]:
         return "generate_answer"
-    return "no_answer" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
+    return "draft_ticket" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
 
 
 def after_supported(state: State) -> str:
     if state["supported"]:
         return "check_useful"
     if state["revise_count"] >= MAX_REVISIONS:
-        return "no_answer"
+        return "draft_ticket"
     return "revise_answer"
 
 
 def after_useful(state: State) -> str:
     if state["useful"]:
         return "reply"
-    return "no_answer" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
+    return "draft_ticket" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
 
 
 builder = StateGraph(State)
@@ -321,7 +367,8 @@ for name, fn in [
     ("revise_answer", revise_answer),
     ("check_useful", check_useful),
     ("rewrite_query", rewrite_query),
-    ("no_answer", no_answer),
+    ("draft_ticket", draft_ticket),
+    ("create_ticket", create_ticket),
     ("general_reply", general_reply),
     ("web_search", web_search),
     ("web_answer", web_answer),
@@ -339,25 +386,26 @@ builder.add_edge("retrieve_docs", "filter_docs")
 builder.add_conditional_edges(
     "filter_docs",
     after_filter,
-    {"generate_answer": "generate_answer", "rewrite_query": "rewrite_query", "no_answer": "no_answer"},
+    {"generate_answer": "generate_answer", "rewrite_query": "rewrite_query", "draft_ticket": "draft_ticket"},
 )
 builder.add_edge("generate_answer", "check_supported")
 builder.add_conditional_edges(
     "check_supported",
     after_supported,
-    {"check_useful": "check_useful", "revise_answer": "revise_answer", "no_answer": "no_answer"},
+    {"check_useful": "check_useful", "revise_answer": "revise_answer", "draft_ticket": "draft_ticket"},
 )
 builder.add_edge("revise_answer", "check_supported")
 builder.add_conditional_edges(
     "check_useful",
     after_useful,
-    {"reply": "reply", "rewrite_query": "rewrite_query", "no_answer": "no_answer"},
+    {"reply": "reply", "rewrite_query": "rewrite_query", "draft_ticket": "draft_ticket"},
 )
 builder.add_edge("rewrite_query", "retrieve_docs")
 builder.add_edge("web_search", "web_answer")
 builder.add_edge("general_reply", "reply")
 builder.add_edge("web_answer", "reply")
-builder.add_edge("no_answer", "reply")
+builder.add_edge("draft_ticket", "create_ticket")
+builder.add_edge("create_ticket", "reply")
 builder.add_edge("reply", END)
 graph = builder.compile()
 
@@ -379,6 +427,8 @@ def run_graph(question: str) -> State:
             "useful": False,
             "feedback": "",
             "rewrite_count": 0,
+            "ticket_draft": {},
+            "ticket_id": 0,
         }
     )
 
@@ -391,6 +441,23 @@ if __name__ == "__main__":
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(mermaid, encoding="utf-8")
         print(mermaid)
+    elif arg == "--tickets":
+        tickets = list_tickets()
+        if not tickets:
+            print("No tickets found.")
+        else:
+            for t in tickets:
+                print(
+                    f"#{t['id']} [{t['status']}] ({t['priority']}, {t['category']}) "
+                    f"{t['created_at']} | {t['summary']} | Q: {t['question']}"
+                )
+    elif arg == "--reset-db":
+        db_file = Path(DB_PATH)
+        if db_file.exists():
+            db_file.unlink()
+            print(f"Deleted {db_file}")
+        else:
+            print(f"No database file at {db_file}")
     elif arg == "--all":
         questions = json.loads(Path("tests/questions.json").read_text(encoding="utf-8"))
         if len(sys.argv) > 2:
@@ -408,17 +475,24 @@ if __name__ == "__main__":
                         raise
             exp_route, act_route = item.get("route", ""), state["category"]
             exp_out = item.get("outcome", "answer")
-            act_out = "no_answer" if state["answer"] == NO_ANSWER_TEXT else "answer"
-            route_bad = exp_route != act_route
+            act_out = "ticket" if state["ticket_id"] > 0 else "answer"
+            route_bad = bool(exp_route) and exp_route != act_route
             out_bad = exp_out != "any" and exp_out != act_out
             routes_ok += int(not route_bad)
             outcomes_ok += int(not out_bad)
             sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
             flag = " [MISMATCH]" if (route_bad or out_bad) else ""
+            ticket_info = ""
+            if state["ticket_id"] > 0:
+                draft = state["ticket_draft"]
+                ticket_info = (
+                    f" | ticket=#{state['ticket_id']} "
+                    f"category={draft.get('category')} priority={draft.get('priority')}"
+                )
             print(
                 f"[{idx + 1}/{total}] route={act_route}(exp={exp_route}) outcome={act_out}(exp={exp_out}) "
                 f"kept={len(state['retrieved_docs'])} revise={state['revise_count']} "
-                f"rewrite={state['rewrite_count']} query={state['current_query']!r}{flag}\n"
+                f"rewrite={state['rewrite_count']} query={state['current_query']!r}{ticket_info}{flag}\n"
                 f"Q: {item['question']}\nA: {state['answer']}\nSources: {sources}\n"
             )
             results.append(
@@ -428,6 +502,8 @@ if __name__ == "__main__":
                     "actual_route": act_route,
                     "expected_outcome": exp_out,
                     "actual_outcome": act_out,
+                    "ticket_id": state["ticket_id"],
+                    "ticket_draft": state["ticket_draft"],
                     "kept_chunks": len(state["retrieved_docs"]),
                     "revise_count": state["revise_count"],
                     "rewrite_count": state["rewrite_count"],
@@ -444,11 +520,18 @@ if __name__ == "__main__":
     elif arg:
         state = run_graph(arg)
         sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
+        ticket_line = ""
+        if state["ticket_id"] > 0:
+            draft = state["ticket_draft"]
+            ticket_line = (
+                f" | Ticket: #{state['ticket_id']} "
+                f"({draft.get('priority')} priority, {draft.get('category')})"
+            )
         print(
             f"Route: {state['category']} | Kept: {len(state['retrieved_docs'])} | "
             f"Supported: {state['supported']} | Useful: {state['useful']} | "
-            f"Revisions: {state['revise_count']} | Rewrites: {state['rewrite_count']}\n\n"
+            f"Revisions: {state['revise_count']} | Rewrites: {state['rewrite_count']}{ticket_line}\n\n"
             f"Answer:\n{state['answer']}\n\nSources: {sources}"
         )
     else:
-        print('Usage: uv run python -m src.graph "question" | --all [type] | --draw')
+        print('Usage: uv run python -m src.graph "question" | --all [type] | --tickets | --reset-db | --draw')
