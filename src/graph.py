@@ -1,21 +1,25 @@
-"""Stage 7: Draft ticket and Create ticket."""
+"""Stage 8: Priority rule, Human approval, and a SQLite checkpointer."""
 
 import json
+import sqlite3
 import sys
 import time
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
+from uuid import uuid4
 
 from langchain_community.tools import DuckDuckGoSearchRun
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_groq import ChatGroq
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.types import Command, interrupt
 from pydantic import BaseModel
 
-from src.config import DB_PATH, GROQ_API_KEY, LLM_MODEL
-from src.db import insert_ticket, list_tickets
+from src.config import CHECKPOINT_DB, DB_PATH, GROQ_API_KEY, LLM_MODEL
+from src.db import add_pending, insert_ticket, list_pending, list_tickets, set_approval_status
 from src.prompts import RAG_PROMPT, format_context
 from src.retriever import retrieve
 
@@ -24,6 +28,8 @@ llm = ChatGroq(model=LLM_MODEL, temperature=0, groq_api_key=GROQ_API_KEY)
 
 MAX_REVISIONS = 2
 MAX_REWRITES = 2
+PENDING_MESSAGE = "This request needs your manager's approval. You'll get a ticket number once it's approved."
+DECLINED_MESSAGE = "Your request was declined by your manager, so no ticket was created."
 
 
 class RouteDecision(BaseModel):
@@ -178,6 +184,7 @@ class State(TypedDict):
     rewrite_count: int                       # how many times the query was rewritten
     ticket_draft: dict                       # category, summary and priority filled by draft_ticket
     ticket_id: int                           # id of the saved ticket, 0 if none
+    approved: bool                           # manager decision
 
 
 def router(state: State) -> dict[str, Any]:
@@ -279,6 +286,23 @@ def draft_ticket(state: State) -> dict[str, Any]:
     return {"ticket_draft": draft.model_dump()}
 
 
+def needs_approval(draft: dict) -> bool:
+    """Return True when a drafted ticket requires manager approval."""
+    return draft.get("priority") == "high" or draft.get("category") == "hardware"
+
+
+def human_approval(state: State) -> dict[str, Any]:
+    """Pause for manager approval and return the approval decision."""
+    # IMPORTANT: Keep this node free of side effects (no DB writes, no prints)
+    # before interrupt(), because LangGraph re-runs a node from the top on resume.
+    decision = interrupt(
+        {"question": state["original_question"], "ticket": state["ticket_draft"]}
+    )
+    if decision:
+        return {"approved": True}
+    return {"approved": False, "answer": DECLINED_MESSAGE}
+
+
 def create_ticket(state: State) -> dict[str, Any]:
     """Save the drafted ticket to SQLite and return the confirmation message."""
     draft = state["ticket_draft"]
@@ -357,6 +381,14 @@ def after_useful(state: State) -> str:
     return "draft_ticket" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
 
 
+def after_draft(state: State) -> str:
+    return "human_approval" if needs_approval(state["ticket_draft"]) else "create_ticket"
+
+
+def after_approval(state: State) -> str:
+    return "create_ticket" if state["approved"] else "reply"
+
+
 builder = StateGraph(State)
 for name, fn in [
     ("router", router),
@@ -368,6 +400,7 @@ for name, fn in [
     ("check_useful", check_useful),
     ("rewrite_query", rewrite_query),
     ("draft_ticket", draft_ticket),
+    ("human_approval", human_approval),
     ("create_ticket", create_ticket),
     ("general_reply", general_reply),
     ("web_search", web_search),
@@ -404,33 +437,73 @@ builder.add_edge("rewrite_query", "retrieve_docs")
 builder.add_edge("web_search", "web_answer")
 builder.add_edge("general_reply", "reply")
 builder.add_edge("web_answer", "reply")
-builder.add_edge("draft_ticket", "create_ticket")
+builder.add_conditional_edges(
+    "draft_ticket",
+    after_draft,
+    {"human_approval": "human_approval", "create_ticket": "create_ticket"},
+)
+builder.add_conditional_edges(
+    "human_approval",
+    after_approval,
+    {"create_ticket": "create_ticket", "reply": "reply"},
+)
 builder.add_edge("create_ticket", "reply")
 builder.add_edge("reply", END)
-graph = builder.compile()
+
+_checkpoint_conn = sqlite3.connect(CHECKPOINT_DB, check_same_thread=False)
+checkpointer = SqliteSaver(_checkpoint_conn)
+graph = builder.compile(checkpointer=checkpointer)
 
 
-def run_graph(question: str) -> State:
+def run_graph(question: str, thread_id: str | None = None) -> dict[str, Any]:
     """Invoke the compiled graph for a single employee question."""
-    return graph.invoke(
-        {
-            "messages": [HumanMessage(content=question)],
-            "original_question": question,
-            "current_query": question,
-            "retrieved_docs": [],
-            "answer": "",
-            "category": "",
-            "web_results": "",
-            "supported": False,
-            "unsupported_claims": [],
-            "revise_count": 0,
-            "useful": False,
-            "feedback": "",
-            "rewrite_count": 0,
-            "ticket_draft": {},
-            "ticket_id": 0,
-        }
+    tid = thread_id or uuid4().hex[:8]
+    config = {"configurable": {"thread_id": tid}}
+    result = dict(
+        graph.invoke(
+            {
+                "messages": [HumanMessage(content=question)],
+                "original_question": question,
+                "current_query": question,
+                "retrieved_docs": [],
+                "answer": "",
+                "category": "",
+                "web_results": "",
+                "supported": False,
+                "unsupported_claims": [],
+                "revise_count": 0,
+                "useful": False,
+                "feedback": "",
+                "rewrite_count": 0,
+                "ticket_draft": {},
+                "ticket_id": 0,
+                "approved": False,
+            },
+            config=config,
+        )
     )
+    snapshot = graph.get_state(config)
+    paused = bool(snapshot.next)
+    result["paused"] = paused
+    if paused:
+        draft = snapshot.values.get("ticket_draft", {})
+        add_pending(
+            tid,
+            snapshot.values.get("original_question", question),
+            draft.get("category", "other"),
+            draft.get("summary", ""),
+            draft.get("priority", "medium"),
+        )
+        result["answer"] = PENDING_MESSAGE
+    return result
+
+
+def resume_graph(thread_id: str, approved: bool) -> dict[str, Any]:
+    """Resume a paused graph run with the manager's approval decision."""
+    config = {"configurable": {"thread_id": thread_id}}
+    result = dict(graph.invoke(Command(resume=approved), config=config))
+    set_approval_status(thread_id, "approved" if approved else "rejected")
+    return result
 
 
 if __name__ == "__main__":
@@ -451,22 +524,47 @@ if __name__ == "__main__":
                     f"#{t['id']} [{t['status']}] ({t['priority']}, {t['category']}) "
                     f"{t['created_at']} | {t['summary']} | Q: {t['question']}"
                 )
-    elif arg == "--reset-db":
-        db_file = Path(DB_PATH)
-        if db_file.exists():
-            db_file.unlink()
-            print(f"Deleted {db_file}")
+    elif arg == "--pending":
+        pending = list_pending()
+        if not pending:
+            print("No pending approvals.")
         else:
-            print(f"No database file at {db_file}")
+            for p in pending:
+                print(
+                    f"[{p['thread_id']}] ({p['priority']}, {p['category']}) "
+                    f"{p['created_at']} | {p['summary']} | Q: {p['question']}"
+                )
+    elif arg == "--approve":
+        if len(sys.argv) < 3:
+            print("Usage: uv run python -m src.graph --approve <thread_id>")
+        else:
+            state = resume_graph(sys.argv[2], approved=True)
+            print(state["answer"])
+    elif arg == "--reject":
+        if len(sys.argv) < 3:
+            print("Usage: uv run python -m src.graph --reject <thread_id>")
+        else:
+            state = resume_graph(sys.argv[2], approved=False)
+            print(state["answer"])
+    elif arg == "--reset-db":
+        _checkpoint_conn.close()
+        for db_path in (DB_PATH, CHECKPOINT_DB):
+            db_file = Path(db_path)
+            if db_file.exists():
+                db_file.unlink()
+                print(f"Deleted {db_file}")
+            else:
+                print(f"No database file at {db_file}")
     elif arg == "--all":
         questions = json.loads(Path("tests/questions.json").read_text(encoding="utf-8"))
         if len(sys.argv) > 2:
             questions = [q for q in questions if q.get("type") == sys.argv[2]]
         results, routes_ok, outcomes_ok, total = [], 0, 0, len(questions)
         for idx, item in enumerate(questions):
+            tid = uuid4().hex[:8]
             for attempt in range(4):
                 try:
-                    state = run_graph(item["question"])
+                    state = run_graph(item["question"], thread_id=tid)
                     break
                 except Exception as exc:
                     if ("429" in str(exc) or "rate limit" in str(exc).lower()) and attempt < 3:
@@ -475,15 +573,31 @@ if __name__ == "__main__":
                         raise
             exp_route, act_route = item.get("route", ""), state["category"]
             exp_out = item.get("outcome", "answer")
-            act_out = "ticket" if state["ticket_id"] > 0 else "answer"
+            if state["paused"]:
+                act_out = "pending"
+            elif state["ticket_id"] > 0:
+                act_out = "ticket"
+            else:
+                act_out = "answer"
             route_bad = bool(exp_route) and exp_route != act_route
-            out_bad = exp_out != "any" and exp_out != act_out
+            if exp_out == "any":
+                out_bad = False
+            elif exp_out == "any_ticket":
+                out_bad = not (state["ticket_id"] > 0 or state["paused"])
+            else:
+                out_bad = exp_out != act_out
             routes_ok += int(not route_bad)
             outcomes_ok += int(not out_bad)
             sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
             flag = " [MISMATCH]" if (route_bad or out_bad) else ""
             ticket_info = ""
-            if state["ticket_id"] > 0:
+            if state["paused"]:
+                draft = state["ticket_draft"]
+                ticket_info = (
+                    f" | PAUSED thread={tid} "
+                    f"category={draft.get('category')} priority={draft.get('priority')}"
+                )
+            elif state["ticket_id"] > 0:
                 draft = state["ticket_draft"]
                 ticket_info = (
                     f" | ticket=#{state['ticket_id']} "
@@ -498,10 +612,12 @@ if __name__ == "__main__":
             results.append(
                 {
                     "question": item["question"],
+                    "thread_id": tid,
                     "expected_route": exp_route,
                     "actual_route": act_route,
                     "expected_outcome": exp_out,
                     "actual_outcome": act_out,
+                    "paused": state["paused"],
                     "ticket_id": state["ticket_id"],
                     "ticket_draft": state["ticket_draft"],
                     "kept_chunks": len(state["retrieved_docs"]),
@@ -518,20 +634,29 @@ if __name__ == "__main__":
         print(f"routes correct: {routes_ok}/{total}\noutcomes correct: {outcomes_ok}/{total}")
         Path("tests/results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     elif arg:
-        state = run_graph(arg)
-        sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
-        ticket_line = ""
-        if state["ticket_id"] > 0:
-            draft = state["ticket_draft"]
-            ticket_line = (
-                f" | Ticket: #{state['ticket_id']} "
-                f"({draft.get('priority')} priority, {draft.get('category')})"
+        thread_id = uuid4().hex[:8]
+        print(f"Thread: {thread_id}")
+        state = run_graph(arg, thread_id=thread_id)
+        if state["paused"]:
+            print(f"PAUSED: waiting for approval, thread {thread_id}")
+            print(state["answer"])
+        else:
+            sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
+            ticket_line = ""
+            if state["ticket_id"] > 0:
+                draft = state["ticket_draft"]
+                ticket_line = (
+                    f" | Ticket: #{state['ticket_id']} "
+                    f"({draft.get('priority')} priority, {draft.get('category')})"
+                )
+            print(
+                f"Route: {state['category']} | Kept: {len(state['retrieved_docs'])} | "
+                f"Supported: {state['supported']} | Useful: {state['useful']} | "
+                f"Revisions: {state['revise_count']} | Rewrites: {state['rewrite_count']}{ticket_line}\n\n"
+                f"Answer:\n{state['answer']}\n\nSources: {sources}"
             )
-        print(
-            f"Route: {state['category']} | Kept: {len(state['retrieved_docs'])} | "
-            f"Supported: {state['supported']} | Useful: {state['useful']} | "
-            f"Revisions: {state['revise_count']} | Rewrites: {state['rewrite_count']}{ticket_line}\n\n"
-            f"Answer:\n{state['answer']}\n\nSources: {sources}"
-        )
     else:
-        print('Usage: uv run python -m src.graph "question" | --all [type] | --tickets | --reset-db | --draw')
+        print(
+            'Usage: uv run python -m src.graph "question" | --all [type] | '
+            "--tickets | --pending | --approve <thread_id> | --reject <thread_id> | --reset-db | --draw"
+        )

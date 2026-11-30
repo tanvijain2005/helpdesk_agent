@@ -63,25 +63,25 @@
     "question": "What is the reimbursement limit or allowance for purchasing an ergonomic standing desk?",
     "type": "missing",
     "route": "HR",
-    "outcome": "ticket"
+    "outcome": "any_ticket"
   },
   {
     "question": "What are the overtime pay rates and eligibility rules for non-exempt staff working extra hours?",
     "type": "missing",
     "route": "HR",
-    "outcome": "ticket"
+    "outcome": "any_ticket"
   },
   {
     "question": "What is the process for requesting a second monitor for my workstation?",
     "type": "missing",
     "route": "IT",
-    "outcome": "ticket"
+    "outcome": "any_ticket"
   },
   {
     "question": "I need a new laptop",
     "type": "hardware",
     "route": "IT",
-    "outcome": "ticket"
+    "outcome": "pending"
   },
   {
     "question": "it's not working",
