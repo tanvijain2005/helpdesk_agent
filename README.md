@@ -32,3 +32,10 @@ Run the hello verification script:
 ```bash
 uv run python -m scripts.hello
 ```
+
+### 4. Run the UI
+Start the Streamlit app from the project root:
+
+```bash
+uv run streamlit run app.py
+```

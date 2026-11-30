@@ -4,6 +4,7 @@ Loads the persisted FAISS vector index and provides a clean retrieval function
 returning formatted chunk dictionaries with text, source, and category.
 """
 
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_community.vectorstores import FAISS
@@ -17,6 +18,7 @@ except ImportError:
     from embeddings import get_embeddings
 
 
+@lru_cache(maxsize=1)
 def get_vectorstore(index_dir: Optional[str] = None) -> FAISS:
     """Load the saved FAISS index from disk.
 
