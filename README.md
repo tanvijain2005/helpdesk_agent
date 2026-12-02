@@ -39,3 +39,6 @@ Start the Streamlit app from the project root:
 ```bash
 uv run streamlit run app.py
 ```
+
+## Known limitations
+- Approvals use one shared demo password. A real deployment would look up each employee's manager from the company directory and route the request to them; only the lookup step would change, not the graph. The Tickets page, past conversations and remembered facts are shared across all visitors in this demo.

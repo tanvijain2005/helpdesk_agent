@@ -1,9 +1,9 @@
-"""DeskPilot Streamlit chat UI (Stage 10)."""
+"""DeskPilot Streamlit chat UI (Stage 11)."""
 
 from uuid import uuid4
 import streamlit as st
-from src.db import list_conversations, upsert_conversation
-from src.graph import PENDING_MESSAGE, get_thread_history, run_graph
+from src.db import list_conversations, set_pinned, upsert_conversation
+from src.graph import PENDING_MESSAGE, get_thread_history, remove_conversation, run_graph
 
 st.set_page_config(page_title="DeskPilot", page_icon="🛎️")
 st.title("DeskPilot ")
@@ -17,14 +17,62 @@ with st.sidebar:
     if st.button("New conversation"):
         st.session_state.messages = []
         st.session_state.thread_id = uuid4().hex[:8]
+        st.session_state.pop("confirm_delete", None)
         st.rerun()
     st.divider()
     st.subheader("Past conversations")
-    for conv in list_conversations():
-        if st.button(conv["title"], key=f"conv_{conv['thread_id']}"):
-            st.session_state.thread_id = conv["thread_id"]
-            st.session_state.messages = get_thread_history(conv["thread_id"])
-            st.rerun()
+    if warning := st.session_state.pop("delete_warning", None):
+        st.warning(warning)
+
+    conversations = list_conversations()
+    pinned_convs = [c for c in conversations if c.get("pinned")]
+    recent_convs = [c for c in conversations if not c.get("pinned")]
+
+    sections = []
+    if pinned_convs:
+        sections.append(("Pinned", pinned_convs))
+    if recent_convs:
+        sections.append(("Recent", recent_convs))
+
+    for label, items in sections:
+        st.caption(label)
+        for conv in items:
+            tid = conv["thread_id"]
+            is_pinned = bool(conv.get("pinned"))
+            c1, c2 = st.columns([5, 1])
+            if c1.button(conv["title"], key=f"open_{tid}", use_container_width=True):
+                st.session_state.thread_id = tid
+                st.session_state.messages = get_thread_history(tid)
+                st.session_state.pop("confirm_delete", None)
+                st.rerun()
+            with c2.popover("⋯", help="Options"):
+                if st.button(
+                    "Unpin" if is_pinned else "Pin",
+                    key=f"pin_{tid}",
+                    use_container_width=True,
+                ):
+                    set_pinned(tid, not is_pinned)
+                    st.rerun()
+                if st.button("Delete", key=f"del_{tid}", use_container_width=True):
+                    st.session_state["confirm_delete"] = tid
+                    st.rerun()
+
+            if st.session_state.get("confirm_delete") == tid:
+                st.caption("Delete this conversation?")
+                yes_col, no_col = st.columns(2)
+                if yes_col.button("Yes, delete", key=f"confirm_yes_{tid}"):
+                    if not remove_conversation(tid):
+                        st.session_state["delete_warning"] = (
+                            "This conversation has a pending approval and can't be deleted yet."
+                        )
+                    elif st.session_state.thread_id == tid:
+                        st.session_state.thread_id = uuid4().hex[:8]
+                        st.session_state.messages = []
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
+                if no_col.button("Cancel", key=f"confirm_no_{tid}"):
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
@@ -39,7 +87,11 @@ if question := st.chat_input("Ask about HR, IT or anything else"):
         st.write(question)
 
     with st.spinner("Thinking..."):
-        result = run_graph(question, st.session_state.thread_id)
+        try:
+            result = run_graph(question, st.session_state.thread_id)
+        except Exception as exc:
+            st.error(f"Something went wrong while answering: {exc}")
+            st.stop()
 
     content = result["answer"] or PENDING_MESSAGE
     sources = list(dict.fromkeys(d["source"] for d in result["retrieved_docs"] if d.get("source")))

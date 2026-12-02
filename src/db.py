@@ -43,10 +43,19 @@ def _connect() -> sqlite3.Connection:
                 thread_id TEXT PRIMARY KEY,
                 title TEXT,
                 created_at TEXT,
-                updated_at TEXT
+                updated_at TEXT,
+                pinned INTEGER DEFAULT 0
             )
             """
         )
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(conversations)").fetchall()
+        }
+        if "pinned" not in cols:
+            conn.execute(
+                "ALTER TABLE conversations ADD COLUMN pinned INTEGER DEFAULT 0"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS memories (
@@ -158,14 +167,40 @@ def upsert_conversation(thread_id: str, title: str) -> None:
 
 
 def list_conversations() -> list[dict]:
-    """Return saved conversations ordered newest updated_at first."""
+    """Return saved conversations with pinned first, then newest updated_at first."""
     conn = _connect()
     try:
         with conn:
             rows = conn.execute(
-                "SELECT * FROM conversations ORDER BY updated_at DESC"
+                "SELECT * FROM conversations ORDER BY pinned DESC, updated_at DESC"
             ).fetchall()
             return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def set_pinned(thread_id: str, pinned: bool) -> None:
+    """Update the pinned flag for a saved conversation."""
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE conversations SET pinned = ? WHERE thread_id = ?",
+                (1 if pinned else 0, thread_id),
+            )
+    finally:
+        conn.close()
+
+
+def delete_conversation(thread_id: str) -> None:
+    """Delete a conversation metadata row from the conversations table."""
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM conversations WHERE thread_id = ?",
+                (thread_id,),
+            )
     finally:
         conn.close()
 

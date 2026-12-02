@@ -22,6 +22,7 @@ from src.config import CHECKPOINT_DB, DB_PATH, GROQ_API_KEY, LLM_MODEL
 from src.db import (
     add_memory,
     add_pending,
+    delete_conversation,
     insert_ticket,
     list_memories,
     list_pending,
@@ -247,11 +248,27 @@ def _build_rag_context(state: State) -> str:
     return context
 
 
+def _structured_invoke(schema: type[BaseModel], messages: list) -> Any:
+    """Invoke structured output with retries on malformed tool-call XML or rate limits."""
+    for attempt in range(4):
+        try:
+            return llm.with_structured_output(schema).invoke(messages)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "tool_use_failed" in msg and attempt < 3:
+                continue
+            if ("429" in msg or "rate limit" in msg) and attempt < 3:
+                time.sleep(2 * (2**attempt))
+                continue
+            raise
+
+
 def _extract_and_save_memories(question: str) -> None:
     """Extract durable employee facts from the question and save them to SQLite."""
     try:
-        extracted = llm.with_structured_output(MemoryExtract).invoke(
-            MEMORY_PROMPT.format_messages(question=question)
+        extracted = _structured_invoke(
+            MemoryExtract,
+            MEMORY_PROMPT.format_messages(question=question),
         )
         for fact in extracted.facts:
             add_memory(fact)
@@ -262,8 +279,9 @@ def _extract_and_save_memories(question: str) -> None:
 def router(state: State) -> dict[str, Any]:
     """Classify the incoming question into HR, IT, web, or general."""
     history = _format_recent_history(state["messages"])
-    decision = llm.with_structured_output(RouteDecision).invoke(
-        ROUTER_PROMPT.format_messages(history=history, question=state["original_question"])
+    decision = _structured_invoke(
+        RouteDecision,
+        ROUTER_PROMPT.format_messages(history=history, question=state["original_question"]),
     )
     out: dict[str, Any] = {"category": decision.category}
     if history != "None" and decision.category in ("HR", "IT"):
@@ -290,8 +308,9 @@ def filter_docs(state: State) -> dict[str, Any]:
     if not docs:
         return {"retrieved_docs": [], "feedback": "No relevant documents were found for this query."}
     numbered = "\n\n".join(f"[{i}] ({d['source']}): {d['text']}" for i, d in enumerate(docs))
-    grades = llm.with_structured_output(DocGrades).invoke(
-        FILTER_PROMPT.format_messages(question=state["current_query"], chunks=numbered)
+    grades = _structured_invoke(
+        DocGrades,
+        FILTER_PROMPT.format_messages(question=state["current_query"], chunks=numbered),
     )
     kept = [docs[i] for i in dict.fromkeys(grades.relevant) if 0 <= i < len(docs)]
     if not kept:
@@ -310,11 +329,12 @@ def generate_answer(state: State) -> dict[str, Any]:
 
 def check_supported(state: State) -> dict[str, Any]:
     """Verify every factual claim in the draft answer against docs and employee context."""
-    result = llm.with_structured_output(SupportCheck).invoke(
+    result = _structured_invoke(
+        SupportCheck,
         SUPPORT_PROMPT.format_messages(
             context=_build_rag_context(state),
             answer=state["answer"],
-        )
+        ),
     )
     return {"supported": result.supported, "unsupported_claims": result.unsupported_claims}
 
@@ -333,11 +353,12 @@ def revise_answer(state: State) -> dict[str, Any]:
 
 def check_useful(state: State) -> dict[str, Any]:
     """Check whether the supported answer actually addresses the employee's question."""
-    result = llm.with_structured_output(UsefulCheck).invoke(
+    result = _structured_invoke(
+        UsefulCheck,
         USEFUL_PROMPT.format_messages(
-            question=state["original_question"],
+            question=state["current_query"],
             answer=state["answer"],
-        )
+        ),
     )
     return {"useful": result.useful, "feedback": result.reason}
 
@@ -360,11 +381,12 @@ def rewrite_query(state: State) -> dict[str, Any]:
 
 def draft_ticket(state: State) -> dict[str, Any]:
     """Fill in structured ticket fields from the unanswered question and feedback."""
-    draft = llm.with_structured_output(TicketDraft).invoke(
+    draft = _structured_invoke(
+        TicketDraft,
         TICKET_PROMPT.format_messages(
             question=state["original_question"],
             feedback=state["feedback"],
-        )
+        ),
     )
     return {"ticket_draft": draft.model_dump()}
 
@@ -603,6 +625,15 @@ def get_thread_history(thread_id: str) -> list[dict[str, str]]:
         elif isinstance(msg, AIMessage):
             history.append({"role": "assistant", "content": str(msg.content), "caption": ""})
     return history
+
+
+def remove_conversation(thread_id: str) -> bool:
+    """Delete a conversation and its checkpoint state unless it has a pending approval."""
+    if any(p["thread_id"] == thread_id for p in list_pending()):
+        return False
+    checkpointer.delete_thread(thread_id)
+    delete_conversation(thread_id)
+    return True
 
 
 if __name__ == "__main__":
