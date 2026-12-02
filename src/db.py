@@ -1,4 +1,4 @@
-"""SQLite ticket and approval persistence for DeskPilot (Stages 7-8)."""
+"""SQLite ticket, approval, conversation, and memory persistence for DeskPilot."""
 
 import sqlite3
 from datetime import datetime, timezone
@@ -7,7 +7,7 @@ from src.config import DB_PATH
 
 
 def _connect() -> sqlite3.Connection:
-    """Open DB_PATH, ensure tickets and approvals tables exist, and return the connection."""
+    """Open DB_PATH, ensure all tables exist, and return the connection."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     with conn:
@@ -34,6 +34,25 @@ def _connect() -> sqlite3.Connection:
                 summary TEXT,
                 priority TEXT,
                 status TEXT DEFAULT 'pending'
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversations (
+                thread_id TEXT PRIMARY KEY,
+                title TEXT,
+                created_at TEXT,
+                updated_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT,
+                fact TEXT UNIQUE
             )
             """
         )
@@ -116,6 +135,65 @@ def set_approval_status(thread_id: str, status: str) -> None:
                 "UPDATE approvals SET status = ? WHERE thread_id = ?",
                 (status, thread_id),
             )
+    finally:
+        conn.close()
+
+
+def upsert_conversation(thread_id: str, title: str) -> None:
+    """Create a conversation record or refresh updated_at on subsequent turns."""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO conversations (thread_id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(thread_id) DO UPDATE SET updated_at = excluded.updated_at
+                """,
+                (thread_id, title, now, now),
+            )
+    finally:
+        conn.close()
+
+
+def list_conversations() -> list[dict]:
+    """Return saved conversations ordered newest updated_at first."""
+    conn = _connect()
+    try:
+        with conn:
+            rows = conn.execute(
+                "SELECT * FROM conversations ORDER BY updated_at DESC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def add_memory(fact: str) -> None:
+    """Store a durable employee fact if it is non-empty and not already saved."""
+    clean = fact.strip()
+    if not clean:
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO memories (created_at, fact) VALUES (?, ?)",
+                (now, clean),
+            )
+    finally:
+        conn.close()
+
+
+def list_memories() -> list[str]:
+    """Return all remembered employee facts in insertion order."""
+    conn = _connect()
+    try:
+        with conn:
+            rows = conn.execute("SELECT fact FROM memories ORDER BY id ASC").fetchall()
+            return [row["fact"] for row in rows]
     finally:
         conn.close()
 

@@ -1,4 +1,4 @@
-"""Stage 8: Priority rule, Human approval, and a SQLite checkpointer."""
+"""Stage 10: Conversation memory, Past conversations, and Cross-thread memory."""
 
 import json
 import sqlite3
@@ -19,7 +19,15 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel
 
 from src.config import CHECKPOINT_DB, DB_PATH, GROQ_API_KEY, LLM_MODEL
-from src.db import add_pending, insert_ticket, list_pending, list_tickets, set_approval_status
+from src.db import (
+    add_memory,
+    add_pending,
+    insert_ticket,
+    list_memories,
+    list_pending,
+    list_tickets,
+    set_approval_status,
+)
 from src.prompts import RAG_PROMPT, format_context
 from src.retriever import retrieve
 
@@ -56,6 +64,10 @@ class TicketDraft(BaseModel):
     priority: Literal["low", "medium", "high"]
 
 
+class MemoryExtract(BaseModel):
+    facts: list[str]
+
+
 ROUTER_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
@@ -66,7 +78,33 @@ ROUTER_PROMPT = ChatPromptTemplate.from_messages(
             "- web: public or current information that internal company docs would never contain "
             "(error code meanings, latest software news, general tech how-to)\n"
             "- general: greetings, thanks, and small talk\n"
+            "If the message is a follow-up, use the recent conversation to determine the route.\n"
             "If unsure between a company topic and web, choose HR or IT.",
+        ),
+        ("human", "Recent conversation:\n{history}\n\nMessage: {question}"),
+    ]
+)
+
+CONTEXTUALIZE_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Given the recent conversation and a follow-up question, rewrite the follow-up "
+            "into ONE short standalone search query. Do not answer the question. "
+            "If it is already standalone, return it unchanged.",
+        ),
+        ("human", "Recent conversation:\n{history}\n\nFollow-up: {question}"),
+    ]
+)
+
+MEMORY_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Extract ONLY durable facts or preferences about the employee from their message "
+            "(such as department, role, office location, remote/hybrid status, laptop/OS, or team). "
+            "Examples: 'works in the Pune office', 'in Engineering department', 'uses a MacBook'. "
+            "Do NOT extract one-off questions, greetings, or general requests. Return an empty list if none.",
         ),
         ("human", "{question}"),
     ]
@@ -187,12 +225,57 @@ class State(TypedDict):
     approved: bool                           # manager decision
 
 
+def _format_recent_history(messages: list, limit: int = 6) -> str:
+    """Format prior turns in this thread (excluding the latest message)."""
+    prior = messages[:-1][-limit:]
+    if not prior:
+        return "None"
+    lines = []
+    for msg in prior:
+        role = "User" if isinstance(msg, HumanMessage) else "Assistant"
+        lines.append(f"{role}: {msg.content}")
+    return "\n".join(lines)
+
+
+def _build_rag_context(state: State) -> str:
+    """Combine retrieved document chunks with remembered employee facts."""
+    context = format_context(state["retrieved_docs"])
+    memories = list_memories()
+    if memories:
+        facts = "\n".join(f"- {m}" for m in memories)
+        context += f"\n\n--- Known employee context ---\n{facts}"
+    return context
+
+
+def _extract_and_save_memories(question: str) -> None:
+    """Extract durable employee facts from the question and save them to SQLite."""
+    try:
+        extracted = llm.with_structured_output(MemoryExtract).invoke(
+            MEMORY_PROMPT.format_messages(question=question)
+        )
+        for fact in extracted.facts:
+            add_memory(fact)
+    except Exception:
+        pass
+
+
 def router(state: State) -> dict[str, Any]:
     """Classify the incoming question into HR, IT, web, or general."""
+    history = _format_recent_history(state["messages"])
     decision = llm.with_structured_output(RouteDecision).invoke(
-        ROUTER_PROMPT.format_messages(question=state["original_question"])
+        ROUTER_PROMPT.format_messages(history=history, question=state["original_question"])
     )
-    return {"category": decision.category}
+    out: dict[str, Any] = {"category": decision.category}
+    if history != "None" and decision.category in ("HR", "IT"):
+        standalone = llm.invoke(
+            CONTEXTUALIZE_PROMPT.format_messages(
+                history=history,
+                question=state["original_question"],
+            )
+        ).content.strip()
+        if standalone:
+            out["current_query"] = standalone
+    return out
 
 
 def retrieve_docs(state: State) -> dict[str, Any]:
@@ -208,7 +291,7 @@ def filter_docs(state: State) -> dict[str, Any]:
         return {"retrieved_docs": [], "feedback": "No relevant documents were found for this query."}
     numbered = "\n\n".join(f"[{i}] ({d['source']}): {d['text']}" for i, d in enumerate(docs))
     grades = llm.with_structured_output(DocGrades).invoke(
-        FILTER_PROMPT.format_messages(question=state["original_question"], chunks=numbered)
+        FILTER_PROMPT.format_messages(question=state["current_query"], chunks=numbered)
     )
     kept = [docs[i] for i in dict.fromkeys(grades.relevant) if 0 <= i < len(docs)]
     if not kept:
@@ -217,19 +300,19 @@ def filter_docs(state: State) -> dict[str, Any]:
 
 
 def generate_answer(state: State) -> dict[str, Any]:
-    """Format retrieved context into RAG_PROMPT and generate a grounded answer."""
+    """Format retrieved context and employee memory into RAG_PROMPT and generate an answer."""
     messages = RAG_PROMPT.format_messages(
-        context=format_context(state["retrieved_docs"]),
-        question=state["original_question"],
+        context=_build_rag_context(state),
+        question=state["current_query"],
     )
     return {"answer": llm.invoke(messages).content.strip()}
 
 
 def check_supported(state: State) -> dict[str, Any]:
-    """Verify every factual claim in the draft answer against the kept chunks."""
+    """Verify every factual claim in the draft answer against docs and employee context."""
     result = llm.with_structured_output(SupportCheck).invoke(
         SUPPORT_PROMPT.format_messages(
-            context=format_context(state["retrieved_docs"]),
+            context=_build_rag_context(state),
             answer=state["answer"],
         )
     )
@@ -240,7 +323,7 @@ def revise_answer(state: State) -> dict[str, Any]:
     """Rewrite the draft answer to remove or fix unsupported claims."""
     claims = "\n".join(f"- {c}" for c in state["unsupported_claims"]) or "None"
     messages = REVISE_PROMPT.format_messages(
-        context=format_context(state["retrieved_docs"]),
+        context=_build_rag_context(state),
         answer=state["answer"],
         claims=claims,
     )
@@ -320,11 +403,13 @@ def create_ticket(state: State) -> dict[str, Any]:
 
 def general_reply(state: State) -> dict[str, Any]:
     """Respond to greetings, thanks, or unclear small talk without inventing policy."""
+    memories = list_memories()
+    mem_text = f"\nKnown employee context: {'; '.join(memories)}." if memories else ""
     system = SystemMessage(
         content=(
             "You are the friendly helpdesk assistant for Northwind Labs. "
             "Reply briefly to the conversation. If the message is unclear, ask ONE "
-            "clarifying question. Never invent or guess company policy."
+            "clarifying question. Never invent or guess company policy." + mem_text
         )
     )
     return {"answer": llm.invoke([system, *state["messages"]]).content.strip()}
@@ -357,7 +442,8 @@ def web_answer(state: State) -> dict[str, Any]:
 
 
 def reply(state: State) -> dict[str, Any]:
-    """Append the final answer to conversation history."""
+    """Save durable employee facts and append the final answer to conversation history."""
+    _extract_and_save_memories(state["original_question"])
     return {"messages": [AIMessage(content=state["answer"])]}
 
 
@@ -506,6 +592,19 @@ def resume_graph(thread_id: str, approved: bool) -> dict[str, Any]:
     return result
 
 
+def get_thread_history(thread_id: str) -> list[dict[str, str]]:
+    """Load saved HumanMessage/AIMessage turns for a thread from the checkpointer."""
+    snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+    messages = snapshot.values.get("messages", []) if snapshot.values else []
+    history: list[dict[str, str]] = []
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            history.append({"role": "user", "content": str(msg.content), "caption": ""})
+        elif isinstance(msg, AIMessage):
+            history.append({"role": "assistant", "content": str(msg.content), "caption": ""})
+    return history
+
+
 if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     if arg == "--draw":
@@ -546,6 +645,31 @@ if __name__ == "__main__":
         else:
             state = resume_graph(sys.argv[2], approved=False)
             print(state["answer"])
+    elif arg == "--memories":
+        memories = list_memories()
+        if not memories:
+            print("No remembered facts.")
+        else:
+            for m in memories:
+                print(f"- {m}")
+    elif arg == "--thread":
+        if len(sys.argv) < 4:
+            print('Usage: uv run python -m src.graph --thread <thread_id> "question"')
+        else:
+            thread_id, question = sys.argv[2], sys.argv[3]
+            print(f"Thread: {thread_id}")
+            state = run_graph(question, thread_id=thread_id)
+            if state["paused"]:
+                print(f"PAUSED: waiting for approval, thread {thread_id}")
+                print(state["answer"])
+            else:
+                sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
+                print(
+                    f"Route: {state['category']} | Kept: {len(state['retrieved_docs'])} | "
+                    f"Supported: {state['supported']} | Useful: {state['useful']} | "
+                    f"Revisions: {state['revise_count']} | Rewrites: {state['rewrite_count']}\n\n"
+                    f"Answer:\n{state['answer']}\n\nSources: {sources}"
+                )
     elif arg == "--reset-db":
         _checkpoint_conn.close()
         for db_path in (DB_PATH, CHECKPOINT_DB):
@@ -657,6 +781,7 @@ if __name__ == "__main__":
             )
     else:
         print(
-            'Usage: uv run python -m src.graph "question" | --all [type] | '
-            "--tickets | --pending | --approve <thread_id> | --reject <thread_id> | --reset-db | --draw"
+            'Usage: uv run python -m src.graph "question" | --thread <thread_id> "question" | '
+            "--all [type] | --tickets | --pending | --memories | --approve <thread_id> | "
+            "--reject <thread_id> | --reset-db | --draw"
         )

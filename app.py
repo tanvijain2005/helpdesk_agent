@@ -1,8 +1,9 @@
-"""DeskPilot Streamlit chat UI (Stage 9)."""
+"""DeskPilot Streamlit chat UI (Stage 10)."""
 
 from uuid import uuid4
 import streamlit as st
-from src.graph import PENDING_MESSAGE, resume_graph, run_graph
+from src.db import list_conversations, upsert_conversation
+from src.graph import PENDING_MESSAGE, get_thread_history, run_graph
 
 st.set_page_config(page_title="DeskPilot", page_icon="🛎️")
 st.title("DeskPilot ")
@@ -16,13 +17,14 @@ with st.sidebar:
     if st.button("New conversation"):
         st.session_state.messages = []
         st.session_state.thread_id = uuid4().hex[:8]
-    st.markdown(
-        "**Example questions:**\n"
-        "- How many days of Casual Leave do full-time employees receive?\n"
-        "- What is the VPN portal address for US East and Central?\n"
-        "- What does HTTP 429 Too Many Requests mean?\n"
-        "- I need a new laptop"
-    )
+        st.rerun()
+    st.divider()
+    st.subheader("Past conversations")
+    for conv in list_conversations():
+        if st.button(conv["title"], key=f"conv_{conv['thread_id']}"):
+            st.session_state.thread_id = conv["thread_id"]
+            st.session_state.messages = get_thread_history(conv["thread_id"])
+            st.rerun()
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
@@ -31,6 +33,7 @@ for msg in st.session_state.messages:
             st.caption(msg["caption"])
 
 if question := st.chat_input("Ask about HR, IT or anything else"):
+    upsert_conversation(st.session_state.thread_id, question[:60])
     st.session_state.messages.append({"role": "user", "content": question, "caption": ""})
     with st.chat_message("user"):
         st.write(question)
