@@ -81,6 +81,27 @@ def _connect() -> sqlite3.Connection:
             conn.execute(
                 "ALTER TABLE memories ADD COLUMN session_id TEXT DEFAULT 'cli'"
             )
+        mem_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='memories'"
+        ).fetchone()
+        if mem_row and "fact TEXT UNIQUE" in mem_row["sql"]:
+            conn.execute(
+                """
+                CREATE TABLE memories_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT,
+                    session_id TEXT DEFAULT 'cli',
+                    fact TEXT,
+                    UNIQUE(session_id, fact)
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO memories_new (id, created_at, session_id, fact) "
+                "SELECT id, created_at, COALESCE(session_id, 'cli'), fact FROM memories"
+            )
+            conn.execute("DROP TABLE memories")
+            conn.execute("ALTER TABLE memories_new RENAME TO memories")
     return conn
 
 

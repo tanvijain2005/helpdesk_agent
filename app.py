@@ -4,6 +4,7 @@ import logging
 import time
 from uuid import uuid4
 import streamlit as st
+from streamlit_cookies_controller import CookieController
 from src.db import list_conversations, set_pinned, upsert_conversation
 from src.graph import PENDING_MESSAGE, get_thread_history, remove_conversation, run_graph
 
@@ -13,8 +14,13 @@ ERROR_MSG = "Something went wrong. Please try again in a moment."
 st.set_page_config(page_title="DeskPilot", page_icon="🛎️")
 st.title("DeskPilot ")
 
+cookies = CookieController()
 if "session_id" not in st.session_state:
-    st.session_state.session_id = uuid4().hex[:12]
+    sid = st.context.cookies.get("deskpilot_sid") or cookies.get("deskpilot_sid")
+    if not sid:
+        sid = uuid4().hex[:12]
+        cookies.set("deskpilot_sid", sid, max_age=30 * 24 * 3600)
+    st.session_state.session_id = sid
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = uuid4().hex[:8]
 if "messages" not in st.session_state:
