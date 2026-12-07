@@ -1,12 +1,21 @@
-"""DeskPilot tickets list page (Stage 9)."""
+"""DeskPilot tickets list page (Stage 12)."""
 
+import logging
 import streamlit as st
 from src.db import list_tickets
+
+logger = logging.getLogger(__name__)
+ERROR_MSG = "Something went wrong. Please try again in a moment."
 
 st.set_page_config(page_title="Tickets", page_icon="🛎️")
 st.title("Tickets")
 
-tickets = list_tickets()
+try:
+    tickets = list_tickets()
+except Exception:
+    logger.exception("Failed to load tickets")
+    st.error(ERROR_MSG)
+    st.stop()
 if not tickets:
     st.info("No tickets yet.")
 else:

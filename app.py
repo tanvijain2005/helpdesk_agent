@@ -1,13 +1,20 @@
-"""DeskPilot Streamlit chat UI (Stage 11)."""
+"""DeskPilot Streamlit chat UI (Stage 12)."""
 
+import logging
+import time
 from uuid import uuid4
 import streamlit as st
 from src.db import list_conversations, set_pinned, upsert_conversation
 from src.graph import PENDING_MESSAGE, get_thread_history, remove_conversation, run_graph
 
+logger = logging.getLogger(__name__)
+ERROR_MSG = "Something went wrong. Please try again in a moment."
+
 st.set_page_config(page_title="DeskPilot", page_icon="🛎️")
 st.title("DeskPilot ")
 
+if "session_id" not in st.session_state:
+    st.session_state.session_id = uuid4().hex[:12]
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = uuid4().hex[:8]
 if "messages" not in st.session_state:
@@ -24,7 +31,13 @@ with st.sidebar:
     if warning := st.session_state.pop("delete_warning", None):
         st.warning(warning)
 
-    conversations = list_conversations()
+    try:
+        conversations = list_conversations(session_id=st.session_state.session_id)
+    except Exception:
+        logger.exception("Failed to load past conversations")
+        st.error(ERROR_MSG)
+        conversations = []
+
     pinned_convs = [c for c in conversations if c.get("pinned")]
     recent_convs = [c for c in conversations if not c.get("pinned")]
 
@@ -41,18 +54,29 @@ with st.sidebar:
             is_pinned = bool(conv.get("pinned"))
             c1, c2 = st.columns([5, 1])
             if c1.button(conv["title"], key=f"open_{tid}", use_container_width=True):
-                st.session_state.thread_id = tid
-                st.session_state.messages = get_thread_history(tid)
-                st.session_state.pop("confirm_delete", None)
-                st.rerun()
+                try:
+                    history = get_thread_history(tid)
+                except Exception:
+                    logger.exception("Failed to load conversation %s", tid)
+                    st.error(ERROR_MSG)
+                else:
+                    st.session_state.thread_id = tid
+                    st.session_state.messages = history
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
             with c2.popover("⋯", help="Options"):
                 if st.button(
                     "Unpin" if is_pinned else "Pin",
                     key=f"pin_{tid}",
                     use_container_width=True,
                 ):
-                    set_pinned(tid, not is_pinned)
-                    st.rerun()
+                    try:
+                        set_pinned(tid, not is_pinned)
+                    except Exception:
+                        logger.exception("Failed to update pin for %s", tid)
+                        st.error(ERROR_MSG)
+                    else:
+                        st.rerun()
                 if st.button("Delete", key=f"del_{tid}", use_container_width=True):
                     st.session_state["confirm_delete"] = tid
                     st.rerun()
@@ -61,15 +85,21 @@ with st.sidebar:
                 st.caption("Delete this conversation?")
                 yes_col, no_col = st.columns(2)
                 if yes_col.button("Yes, delete", key=f"confirm_yes_{tid}"):
-                    if not remove_conversation(tid):
-                        st.session_state["delete_warning"] = (
-                            "This conversation has a pending approval and can't be deleted yet."
-                        )
-                    elif st.session_state.thread_id == tid:
-                        st.session_state.thread_id = uuid4().hex[:8]
-                        st.session_state.messages = []
-                    st.session_state.pop("confirm_delete", None)
-                    st.rerun()
+                    try:
+                        deleted = remove_conversation(tid)
+                    except Exception:
+                        logger.exception("Failed to delete conversation %s", tid)
+                        st.error(ERROR_MSG)
+                    else:
+                        if not deleted:
+                            st.session_state["delete_warning"] = (
+                                "This conversation has a pending approval and can't be deleted yet."
+                            )
+                        elif st.session_state.thread_id == tid:
+                            st.session_state.thread_id = uuid4().hex[:8]
+                            st.session_state.messages = []
+                        st.session_state.pop("confirm_delete", None)
+                        st.rerun()
                 if no_col.button("Cancel", key=f"confirm_no_{tid}"):
                     st.session_state.pop("confirm_delete", None)
                     st.rerun()
@@ -81,16 +111,48 @@ for msg in st.session_state.messages:
             st.caption(msg["caption"])
 
 if question := st.chat_input("Ask about HR, IT or anything else"):
-    upsert_conversation(st.session_state.thread_id, question[:60])
+    if not question.strip():
+        st.warning("Please enter a question.")
+        st.stop()
+    if len(question) > 500:
+        st.warning("Please keep your question under 500 characters.")
+        st.stop()
+
+    now = time.monotonic()
+    if now - st.session_state.get("last_ask", 0) < 3:
+        st.warning("Please wait a few seconds between questions.")
+        st.stop()
+    if st.session_state.get("ask_count", 0) >= 25:
+        st.warning("Session limit reached. Please start a new session later.")
+        st.stop()
+    st.session_state["last_ask"] = now
+    st.session_state["ask_count"] = st.session_state.get("ask_count", 0) + 1
+
+    try:
+        upsert_conversation(
+            st.session_state.thread_id,
+            question[:60],
+            session_id=st.session_state.session_id,
+        )
+    except Exception:
+        logger.exception("Failed to save conversation %s", st.session_state.thread_id)
+        st.error(ERROR_MSG)
+        st.stop()
+
     st.session_state.messages.append({"role": "user", "content": question, "caption": ""})
     with st.chat_message("user"):
         st.write(question)
 
     with st.spinner("Thinking..."):
         try:
-            result = run_graph(question, st.session_state.thread_id)
-        except Exception as exc:
-            st.error(f"Something went wrong while answering: {exc}")
+            result = run_graph(
+                question,
+                st.session_state.thread_id,
+                session_id=st.session_state.session_id,
+            )
+        except Exception:
+            logger.exception("Failed to run graph for thread %s", st.session_state.thread_id)
+            st.error(ERROR_MSG)
             st.stop()
 
     content = result["answer"] or PENDING_MESSAGE

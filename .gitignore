@@ -30,6 +30,8 @@ data/faiss_index/
 
 # Databases
 *.db
+*.db-shm
+*.db-wal
 *.sqlite3
 
 # Testing & Coverage

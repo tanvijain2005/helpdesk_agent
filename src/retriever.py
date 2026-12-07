@@ -5,6 +5,7 @@ returning formatted chunk dictionaries with text, source, and category.
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_community.vectorstores import FAISS
@@ -29,6 +30,12 @@ def get_vectorstore(index_dir: Optional[str] = None) -> FAISS:
         FAISS vectorstore instance.
     """
     target_dir = str(index_dir or INDEX_DIR)
+    if not (Path(target_dir) / "index.faiss").exists():
+        try:
+            from src.ingest import run_ingest
+        except ImportError:
+            from ingest import run_ingest
+        return run_ingest(index_dir=target_dir)
     # allow_dangerous_deserialization=True is fine because we load only our own index file.
     return FAISS.load_local(
         target_dir,

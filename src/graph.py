@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
@@ -22,6 +23,7 @@ from src.config import CHECKPOINT_DB, DB_PATH, GROQ_API_KEY, LLM_MODEL
 from src.db import (
     add_memory,
     add_pending,
+    claim_pending,
     delete_conversation,
     insert_ticket,
     list_memories,
@@ -33,7 +35,7 @@ from src.prompts import RAG_PROMPT, format_context
 from src.retriever import retrieve
 
 # Initialize once at module load so every node invocation reuses the same client.
-llm = ChatGroq(model=LLM_MODEL, temperature=0, groq_api_key=GROQ_API_KEY)
+llm = ChatGroq(model=LLM_MODEL, temperature=0, groq_api_key=GROQ_API_KEY, max_retries=3, timeout=30)
 
 MAX_REVISIONS = 2
 MAX_REWRITES = 2
@@ -76,9 +78,10 @@ ROUTER_PROMPT = ChatPromptTemplate.from_messages(
             "Classify the employee's message into exactly one route:\n"
             "- HR: leave, work from home, payroll, benefits, and other people policies\n"
             "- IT: VPN, passwords, laptops, hardware, software access, and vague problem reports like \"it's not working\"\n"
-            "- web: public or current information that internal company docs would never contain "
-            "(error code meanings, latest software news, general tech how-to)\n"
-            "- general: greetings, thanks, and small talk\n"
+            "- web: public IT or workplace information that internal company docs would never contain "
+            "(error code meanings, software how-tos, latest public tool versions)\n"
+            "- general: ONLY greetings, thanks, small talk, questions about the assistant itself, "
+            "and any request unrelated to HR, IT or workplace topics (writing code, homework, trivia, recipes)\n"
             "If the message is a follow-up, use the recent conversation to determine the route.\n"
             "If unsure between a company topic and web, choose HR or IT.",
         ),
@@ -224,6 +227,7 @@ class State(TypedDict):
     ticket_draft: dict                       # category, summary and priority filled by draft_ticket
     ticket_id: int                           # id of the saved ticket, 0 if none
     approved: bool                           # manager decision
+    session_id: str                          # browser or CLI session id for memory isolation
 
 
 def _format_recent_history(messages: list, limit: int = 6) -> str:
@@ -241,7 +245,7 @@ def _format_recent_history(messages: list, limit: int = 6) -> str:
 def _build_rag_context(state: State) -> str:
     """Combine retrieved document chunks with remembered employee facts."""
     context = format_context(state["retrieved_docs"])
-    memories = list_memories()
+    memories = list_memories(state.get("session_id", "cli"))
     if memories:
         facts = "\n".join(f"- {m}" for m in memories)
         context += f"\n\n--- Known employee context ---\n{facts}"
@@ -263,7 +267,7 @@ def _structured_invoke(schema: type[BaseModel], messages: list) -> Any:
             raise
 
 
-def _extract_and_save_memories(question: str) -> None:
+def _extract_and_save_memories(question: str, session_id: str = "cli") -> None:
     """Extract durable employee facts from the question and save them to SQLite."""
     try:
         extracted = _structured_invoke(
@@ -271,7 +275,7 @@ def _extract_and_save_memories(question: str) -> None:
             MEMORY_PROMPT.format_messages(question=question),
         )
         for fact in extracted.facts:
-            add_memory(fact)
+            add_memory(fact, session_id=session_id)
     except Exception:
         pass
 
@@ -393,7 +397,9 @@ def draft_ticket(state: State) -> dict[str, Any]:
 
 def needs_approval(draft: dict) -> bool:
     """Return True when a drafted ticket requires manager approval."""
-    return draft.get("priority") == "high" or draft.get("category") == "hardware"
+    priority = str(draft.get("priority", "")).lower()
+    category = str(draft.get("category", "")).lower()
+    return priority == "high" or category == "hardware"
 
 
 def human_approval(state: State) -> dict[str, Any]:
@@ -424,17 +430,19 @@ def create_ticket(state: State) -> dict[str, Any]:
 
 
 def general_reply(state: State) -> dict[str, Any]:
-    """Respond to greetings, thanks, or unclear small talk without inventing policy."""
-    memories = list_memories()
+    """Respond to greetings or politely decline unrelated requests."""
+    memories = list_memories(state.get("session_id", "cli"))
     mem_text = f"\nKnown employee context: {'; '.join(memories)}." if memories else ""
     system = SystemMessage(
         content=(
-            "You are the friendly helpdesk assistant for Northwind Labs. "
-            "Reply briefly to the conversation. If the message is unclear, ask ONE "
-            "clarifying question. Never invent or guess company policy." + mem_text
+            "You are DeskPilot, the HR and IT helpdesk assistant for Northwind Labs. "
+            "Reply briefly and warmly to greetings. For unrelated requests, politely decline "
+            "in one or two sentences and list what you can help with (leave, work from home, "
+            "VPN, passwords, laptops and hardware, access problems). Never invent company policy."
+            + mem_text
         )
     )
-    return {"answer": llm.invoke([system, *state["messages"]]).content.strip()}
+    return {"answer": llm.invoke([system, *state.get("messages", [])[-10:]]).content.strip()}
 
 
 def web_search(state: State) -> dict[str, Any]:
@@ -465,36 +473,36 @@ def web_answer(state: State) -> dict[str, Any]:
 
 def reply(state: State) -> dict[str, Any]:
     """Save durable employee facts and append the final answer to conversation history."""
-    _extract_and_save_memories(state["original_question"])
+    _extract_and_save_memories(state["original_question"], state.get("session_id", "cli"))
     return {"messages": [AIMessage(content=state["answer"])]}
 
 
 def after_filter(state: State) -> str:
-    if state["retrieved_docs"]:
+    if state.get("retrieved_docs"):
         return "generate_answer"
-    return "draft_ticket" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
+    return "draft_ticket" if state.get("rewrite_count", 0) >= MAX_REWRITES else "rewrite_query"
 
 
 def after_supported(state: State) -> str:
-    if state["supported"]:
+    if state.get("supported"):
         return "check_useful"
-    if state["revise_count"] >= MAX_REVISIONS:
+    if state.get("revise_count", 0) >= MAX_REVISIONS:
         return "draft_ticket"
     return "revise_answer"
 
 
 def after_useful(state: State) -> str:
-    if state["useful"]:
+    if state.get("useful"):
         return "reply"
-    return "draft_ticket" if state["rewrite_count"] >= MAX_REWRITES else "rewrite_query"
+    return "draft_ticket" if state.get("rewrite_count", 0) >= MAX_REWRITES else "rewrite_query"
 
 
 def after_draft(state: State) -> str:
-    return "human_approval" if needs_approval(state["ticket_draft"]) else "create_ticket"
+    return "human_approval" if needs_approval(state.get("ticket_draft", {})) else "create_ticket"
 
 
 def after_approval(state: State) -> str:
-    return "create_ticket" if state["approved"] else "reply"
+    return "create_ticket" if state.get("approved") else "reply"
 
 
 builder = StateGraph(State)
@@ -558,39 +566,55 @@ builder.add_conditional_edges(
 builder.add_edge("create_ticket", "reply")
 builder.add_edge("reply", END)
 
-_checkpoint_conn = sqlite3.connect(CHECKPOINT_DB, check_same_thread=False)
+_checkpoint_lock = threading.Lock()
+_checkpoint_conn = sqlite3.connect(CHECKPOINT_DB, check_same_thread=False, timeout=30)
 checkpointer = SqliteSaver(_checkpoint_conn)
 graph = builder.compile(checkpointer=checkpointer)
 
 
-def run_graph(question: str, thread_id: str | None = None) -> dict[str, Any]:
+def _invoke_config(thread_id: str) -> dict[str, Any]:
+    """Build LangGraph invoke config with tracing metadata and recursion limit."""
+    return {
+        "configurable": {"thread_id": thread_id},
+        "run_name": "deskpilot",
+        "tags": ["deskpilot"],
+        "metadata": {"thread_id": thread_id},
+        "recursion_limit": 40,
+    }
+
+
+def run_graph(question: str, thread_id: str | None = None, session_id: str = "cli") -> dict[str, Any]:
     """Invoke the compiled graph for a single employee question."""
     tid = thread_id or uuid4().hex[:8]
-    config = {"configurable": {"thread_id": tid}}
-    result = dict(
-        graph.invoke(
-            {
-                "messages": [HumanMessage(content=question)],
-                "original_question": question,
-                "current_query": question,
-                "retrieved_docs": [],
-                "answer": "",
-                "category": "",
-                "web_results": "",
-                "supported": False,
-                "unsupported_claims": [],
-                "revise_count": 0,
-                "useful": False,
-                "feedback": "",
-                "rewrite_count": 0,
-                "ticket_draft": {},
-                "ticket_id": 0,
-                "approved": False,
-            },
-            config=config,
+    config = _invoke_config(tid)
+    with _checkpoint_lock:
+        if graph.get_state(config).next:
+            raise ValueError(f"Thread {tid!r} is paused waiting for manager approval.")
+        result = dict(
+            graph.invoke(
+                {
+                    "messages": [HumanMessage(content=question)],
+                    "original_question": question,
+                    "current_query": question,
+                    "retrieved_docs": [],
+                    "answer": "",
+                    "category": "",
+                    "web_results": "",
+                    "supported": False,
+                    "unsupported_claims": [],
+                    "revise_count": 0,
+                    "useful": False,
+                    "feedback": "",
+                    "rewrite_count": 0,
+                    "ticket_draft": {},
+                    "ticket_id": 0,
+                    "approved": False,
+                    "session_id": session_id,
+                },
+                config=config,
+            )
         )
-    )
-    snapshot = graph.get_state(config)
+        snapshot = graph.get_state(config)
     paused = bool(snapshot.next)
     result["paused"] = paused
     if paused:
@@ -608,15 +632,26 @@ def run_graph(question: str, thread_id: str | None = None) -> dict[str, Any]:
 
 def resume_graph(thread_id: str, approved: bool) -> dict[str, Any]:
     """Resume a paused graph run with the manager's approval decision."""
-    config = {"configurable": {"thread_id": thread_id}}
-    result = dict(graph.invoke(Command(resume=approved), config=config))
+    config = _invoke_config(thread_id)
+    with _checkpoint_lock:
+        if not graph.get_state(config).next:
+            raise ValueError(f"Thread {thread_id!r} is not waiting for approval.")
+    if not claim_pending(thread_id):
+        raise ValueError(f"Thread {thread_id!r} was already processed.")
+    try:
+        with _checkpoint_lock:
+            result = dict(graph.invoke(Command(resume=approved), config=config))
+    except Exception:
+        set_approval_status(thread_id, "pending")
+        raise
     set_approval_status(thread_id, "approved" if approved else "rejected")
     return result
 
 
 def get_thread_history(thread_id: str) -> list[dict[str, str]]:
     """Load saved HumanMessage/AIMessage turns for a thread from the checkpointer."""
-    snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+    with _checkpoint_lock:
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
     messages = snapshot.values.get("messages", []) if snapshot.values else []
     history: list[dict[str, str]] = []
     for msg in messages:
@@ -631,7 +666,8 @@ def remove_conversation(thread_id: str) -> bool:
     """Delete a conversation and its checkpoint state unless it has a pending approval."""
     if any(p["thread_id"] == thread_id for p in list_pending()):
         return False
-    checkpointer.delete_thread(thread_id)
+    with _checkpoint_lock:
+        checkpointer.delete_thread(thread_id)
     delete_conversation(thread_id)
     return True
 
@@ -710,84 +746,6 @@ if __name__ == "__main__":
                 print(f"Deleted {db_file}")
             else:
                 print(f"No database file at {db_file}")
-    elif arg == "--all":
-        questions = json.loads(Path("tests/questions.json").read_text(encoding="utf-8"))
-        if len(sys.argv) > 2:
-            questions = [q for q in questions if q.get("type") == sys.argv[2]]
-        results, routes_ok, outcomes_ok, total = [], 0, 0, len(questions)
-        for idx, item in enumerate(questions):
-            tid = uuid4().hex[:8]
-            for attempt in range(4):
-                try:
-                    state = run_graph(item["question"], thread_id=tid)
-                    break
-                except Exception as exc:
-                    if ("429" in str(exc) or "rate limit" in str(exc).lower()) and attempt < 3:
-                        time.sleep(3 * (2**attempt))
-                    else:
-                        raise
-            exp_route, act_route = item.get("route", ""), state["category"]
-            exp_out = item.get("outcome", "answer")
-            if state["paused"]:
-                act_out = "pending"
-            elif state["ticket_id"] > 0:
-                act_out = "ticket"
-            else:
-                act_out = "answer"
-            route_bad = bool(exp_route) and exp_route != act_route
-            if exp_out == "any":
-                out_bad = False
-            elif exp_out == "any_ticket":
-                out_bad = not (state["ticket_id"] > 0 or state["paused"])
-            else:
-                out_bad = exp_out != act_out
-            routes_ok += int(not route_bad)
-            outcomes_ok += int(not out_bad)
-            sources = list(dict.fromkeys(d["source"] for d in state["retrieved_docs"] if d.get("source")))
-            flag = " [MISMATCH]" if (route_bad or out_bad) else ""
-            ticket_info = ""
-            if state["paused"]:
-                draft = state["ticket_draft"]
-                ticket_info = (
-                    f" | PAUSED thread={tid} "
-                    f"category={draft.get('category')} priority={draft.get('priority')}"
-                )
-            elif state["ticket_id"] > 0:
-                draft = state["ticket_draft"]
-                ticket_info = (
-                    f" | ticket=#{state['ticket_id']} "
-                    f"category={draft.get('category')} priority={draft.get('priority')}"
-                )
-            print(
-                f"[{idx + 1}/{total}] route={act_route}(exp={exp_route}) outcome={act_out}(exp={exp_out}) "
-                f"kept={len(state['retrieved_docs'])} revise={state['revise_count']} "
-                f"rewrite={state['rewrite_count']} query={state['current_query']!r}{ticket_info}{flag}\n"
-                f"Q: {item['question']}\nA: {state['answer']}\nSources: {sources}\n"
-            )
-            results.append(
-                {
-                    "question": item["question"],
-                    "thread_id": tid,
-                    "expected_route": exp_route,
-                    "actual_route": act_route,
-                    "expected_outcome": exp_out,
-                    "actual_outcome": act_out,
-                    "paused": state["paused"],
-                    "ticket_id": state["ticket_id"],
-                    "ticket_draft": state["ticket_draft"],
-                    "kept_chunks": len(state["retrieved_docs"]),
-                    "revise_count": state["revise_count"],
-                    "rewrite_count": state["rewrite_count"],
-                    "final_query": state["current_query"],
-                    "mismatch": route_bad or out_bad,
-                    "answer": state["answer"],
-                    "sources": sources,
-                }
-            )
-            if idx < total - 1:
-                time.sleep(2)
-        print(f"routes correct: {routes_ok}/{total}\noutcomes correct: {outcomes_ok}/{total}")
-        Path("tests/results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     elif arg:
         thread_id = uuid4().hex[:8]
         print(f"Thread: {thread_id}")
@@ -813,6 +771,6 @@ if __name__ == "__main__":
     else:
         print(
             'Usage: uv run python -m src.graph "question" | --thread <thread_id> "question" | '
-            "--all [type] | --tickets | --pending | --memories | --approve <thread_id> | "
+            "--tickets | --pending | --memories | --approve <thread_id> | "
             "--reject <thread_id> | --reset-db | --draw"
         )
