@@ -15,12 +15,17 @@ st.set_page_config(page_title="DeskPilot", page_icon="🛎️")
 st.title("DeskPilot ")
 
 cookies = CookieController()
-if "session_id" not in st.session_state:
-    sid = st.context.cookies.get("deskpilot_sid") or cookies.get("deskpilot_sid")
-    if not sid:
-        sid = uuid4().hex[:12]
-        cookies.set("deskpilot_sid", sid, max_age=30 * 24 * 3600)
+sid = st.context.cookies.get("deskpilot_sid") or cookies.get("deskpilot_sid")
+if sid:
     st.session_state.session_id = sid
+elif "session_id" not in st.session_state:
+    if st.session_state.get("_cookie_waited"):
+        sid = uuid4().hex[:12]
+        cookies.set("deskpilot_sid", sid, max_age=30 * 24 * 3600, same_site="lax")
+        st.session_state.session_id = sid
+    else:
+        st.session_state["_cookie_waited"] = True
+        st.session_state.session_id = ""
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = uuid4().hex[:8]
 if "messages" not in st.session_state:
@@ -133,6 +138,10 @@ if question := st.chat_input("Ask about HR, IT or anything else"):
         st.stop()
     st.session_state["last_ask"] = now
     st.session_state["ask_count"] = st.session_state.get("ask_count", 0) + 1
+
+    if not st.session_state.session_id:
+        st.session_state.session_id = uuid4().hex[:12]
+        cookies.set("deskpilot_sid", st.session_state.session_id, max_age=30 * 24 * 3600, same_site="lax")
 
     try:
         upsert_conversation(
