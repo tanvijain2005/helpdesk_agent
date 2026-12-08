@@ -14,14 +14,30 @@ ERROR_MSG = "Something went wrong. Please try again in a moment."
 st.set_page_config(page_title="DeskPilot", page_icon="🛎️")
 st.title("DeskPilot ")
 
+def _set_sid_cookie(cookies: CookieController, sid: str) -> None:
+    """Set deskpilot_sid using Partitioned SameSite=None on HTTPS cloud iframes."""
+    host = st.context.headers.get("host", "")
+    if "localhost" in host or "127.0.0.1" in host:
+        cookies.set("deskpilot_sid", sid, max_age=30 * 24 * 3600, same_site="lax")
+    else:
+        cookies.set(
+            "deskpilot_sid",
+            sid,
+            max_age=30 * 24 * 3600,
+            same_site="none",
+            secure=True,
+            partitioned=True,
+        )
+
+
 cookies = CookieController()
 sid = st.context.cookies.get("deskpilot_sid") or cookies.get("deskpilot_sid")
 if sid:
     st.session_state.session_id = sid
-elif "session_id" not in st.session_state:
+elif not st.session_state.get("session_id"):
     if st.session_state.get("_cookie_waited"):
         sid = uuid4().hex[:12]
-        cookies.set("deskpilot_sid", sid, max_age=30 * 24 * 3600, same_site="lax")
+        _set_sid_cookie(cookies, sid)
         st.session_state.session_id = sid
     else:
         st.session_state["_cookie_waited"] = True
@@ -141,7 +157,7 @@ if question := st.chat_input("Ask about HR, IT or anything else"):
 
     if not st.session_state.session_id:
         st.session_state.session_id = uuid4().hex[:12]
-        cookies.set("deskpilot_sid", st.session_state.session_id, max_age=30 * 24 * 3600, same_site="lax")
+        _set_sid_cookie(cookies, st.session_state.session_id)
 
     try:
         upsert_conversation(
