@@ -2,6 +2,8 @@
 
 A self-correcting internal HR & IT helpdesk agent built with **LangChain**, **LangGraph**, **FAISS**, **FastEmbed**, **Groq**, **SQLite**, and **Streamlit**.
 
+**Live Demo:** https://deskpilot-tanvi.streamlit.app
+
 ## Features
 
 - **Intent Routing:** Classifies queries into `HR`, `IT`, `web` (public IT/workplace tech info via DuckDuckGo), or `general` (greetings and polite off-topic refusals).
@@ -129,4 +131,4 @@ With no `LANGSMITH_API_KEY` set, the app runs normally without tracing.
 
 ## Known Limitations
 - **Shared demo approvals & tickets:** Approvals use one shared demo password (`MANAGER_PASSWORD`), and the **Tickets** page is shared across all visitors in this demo. A production deployment would look up each employee's manager from a company directory and scope tickets by authenticated user.
-- **Ephemeral storage on free-tier cloud hosts:** Local SQLite files (`deskpilot.db`, `checkpoints.db`) reset on container restart/sleep on hosts like Streamlit Community Cloud unless backed by a persistent volume or hosted database.
+- **Ephemeral storage on free-tier cloud hosts:** On Streamlit Community Cloud's free tier, idle apps go to sleep and spin up a fresh container from GitHub when woken up, which wipes runtime SQLite files (`deskpilot.db`, `checkpoints.db`). Normal browser reloads while the app is awake preserve your session via the `deskpilot_sid` cookie; persisting data across overnight sleep would require an external database (e.g., Postgres/Turso) or a persistent disk.
